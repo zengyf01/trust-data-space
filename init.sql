@@ -25,19 +25,10 @@ SOURCE /docker-entrypoint-initdb.d/tds/init_deploy.sql;
 SOURCE /docker-entrypoint-initdb.d/tds/init.sql;
 
 -- ============================================================
--- DOS 交付平台
--- ============================================================
-USE dos;
-SOURCE /docker-entrypoint-initdb.d/dos/init_dos.sql;
-
--- ============================================================
 -- Datar 连接器
 -- ============================================================
 USE datar;
 SOURCE /docker-entrypoint-initdb.d/datar/init_datar.sql;
 
--- ============================================================
--- MSP 密算平台
--- ============================================================
-USE msp;
-SOURCE /docker-entrypoint-initdb.d/msp/init_msp.sql;
+-- 注：DOS 有独立数据库容器 dos-mysql（自行初始化 init_dos.sql）
+-- 注：MSP 模块已移除

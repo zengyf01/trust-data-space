@@ -6,10 +6,10 @@
           <a-space>
             <a-input-search v-model:value="searchKey" placeholder="搜索任务ID/名称" style="width: 240px" @search="loadTasks(1)" allow-clear />
             <a-select v-model:value="filterType" placeholder="任务类型" style="width: 140px" allow-clear @change="loadTasks(1)">
-              <a-select-option :value="1">PSI 求交</a-select-option>
-              <a-select-option :value="2">MPC 多方计算</a-select-option>
+              <a-select-option :value="1">隐私求交</a-select-option>
+              <a-select-option :value="4">隐匿查询</a-select-option>
+              <a-select-option :value="2">多方安全计算</a-select-option>
               <a-select-option :value="3">横向联邦</a-select-option>
-              <a-select-option :value="4">PIR 隐匿查询</a-select-option>
               <a-select-option :value="5">纵向联邦</a-select-option>
               <a-select-option :value="7">复合任务（DAG）</a-select-option>
             </a-select>
@@ -107,14 +107,13 @@
             </a-descriptions>
           </section>
 
-          <!-- A 方 / B 方 分组 -->
+          <!-- 参与方 1 / 参与方 2 分组 -->
           <section v-if="hasPartyGroup('partyA') || hasPartyGroup('partyB')" class="detail-section">
             <h3 class="detail-section-title">👥 参与方配置</h3>
             <div class="param-party-row">
               <a-card v-if="hasPartyGroup('partyA')" size="small" class="param-party-card param-party-partyA">
                 <template #title>
-                  <span class="param-group-icon">🅰️</span>
-                  <span>A 方（参与方 A）</span>
+                  <span>参与方 1</span>
                 </template>
                 <a-descriptions :column="1" size="small" :colon="false">
                   <a-descriptions-item v-for="entry in getGroupEntries('partyA')" :key="entry.key" :label="entry.label">
@@ -129,8 +128,7 @@
               </a-card>
               <a-card v-if="hasPartyGroup('partyB')" size="small" class="param-party-card param-party-partyB">
                 <template #title>
-                  <span class="param-group-icon">🅱️</span>
-                  <span>B 方（参与方 B）</span>
+                  <span>参与方 2</span>
                 </template>
                 <a-descriptions :column="1" size="small" :colon="false">
                   <a-descriptions-item v-for="entry in getGroupEntries('partyB')" :key="entry.key" :label="entry.label">
@@ -338,10 +336,10 @@ const STATUS_MAP = {
 }
 
 const TYPE_MAP = {
-  1: { text: 'PSI 求交', color: 'blue' },
-  2: { text: 'MPC 多方计算', color: 'purple' },
+  1: { text: '隐私求交', color: 'blue' },
+  2: { text: '多方安全计算', color: 'purple' },
   3: { text: '横向联邦', color: 'cyan' },
-  4: { text: 'PIR 隐匿查询', color: 'magenta' },
+  4: { text: '隐匿查询', color: 'magenta' },
   5: { text: '纵向联邦', color: 'geekblue' },
   7: { text: '复合任务（DAG）', color: 'volcano' }
 }
@@ -391,12 +389,11 @@ const getTypeText = (type) => TYPE_MAP[type]?.text || `未知类型(${type})`
 const getPartyLabel = (party) => PARTY_MAP[party] || party
 
 const PARTY_GROUP_ICON = {
-  partyA: '🅰️',
-  partyB: '🅱️',
+  partyA: '',
+  partyB: '',
   server: '🗄️',
   client: '🔍'
 }
-const getPartyGroupIcon = (groupKey) => PARTY_GROUP_ICON[groupKey] || '👥'
 
 // 从 groupedParamEntries 中获取指定分组的字段列表
 const getGroupEntries = (groupKey) => {
@@ -460,10 +457,10 @@ const PARAM_LABELS = {
   keyColumn: { label: '关联键列', group: 'basic' },
   protocol: { label: '协议类型', enum: PSI_PROTOCOL_MAP, group: 'basic' },
   resultType: { label: '结果类型', enum: PSI_RESULT_TYPE_MAP, group: 'basic' },
-  // A 方（参与方 A）
+  // 参与方 1
   partyANodeId: { label: '节点', group: 'partyA' },
   partyADataPath: { label: '数据路径', group: 'partyA' },
-  // B 方（参与方 B）
+  // 参与方 2
   partyBNodeId: { label: '节点', group: 'partyB' },
   partyBDataPath: { label: '数据路径', group: 'partyB' },
   // MPC
@@ -493,8 +490,8 @@ const PARAM_LABELS = {
 // 参数分组配置：哪些字段属于哪个分组
 const PARAM_GROUPS = {
   basic: { title: '基础信息', icon: '📋' },
-  partyA: { title: 'A 方（参与方 A）', icon: '🅰️', color: 'blue' },
-  partyB: { title: 'B 方（参与方 B）', icon: '🅱️', color: 'purple' },
+  partyA: { title: '参与方 1', icon: '', color: 'blue' },
+  partyB: { title: '参与方 2', icon: '', color: 'purple' },
   server: { title: '服务端（数据提供方）', icon: '🗄️', color: 'cyan' },
   client: { title: '客户端（查询方）', icon: '🔍', color: 'orange' }
 }

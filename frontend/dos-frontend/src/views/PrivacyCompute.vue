@@ -40,7 +40,7 @@
         <!-- 基本信息页签（已合并任务参数） -->
         <a-tab-pane key="basic" tab="基本信息">
           <!-- 公共字段区 -->
-          <a-descriptions :column="2" size="small" bordered title="基本信息">
+          <a-descriptions :column="2" size="small" bordered title="基本信息" :labelStyle="{ width: '92px', justifyContent: 'flex-end' }">
             <a-descriptions-item label="任务ID" :span="2">
               <a-typography-paragraph copyable style="margin: 0">{{ currentTask.taskId }}</a-typography-paragraph>
             </a-descriptions-item>
@@ -59,51 +59,7 @@
             <a-descriptions-item label="描述" :span="2">{{ currentTask.description || '-' }}</a-descriptions-item>
           </a-descriptions>
 
-          <!-- 参与方字段区（A方/B方分开彩色 Card） -->
-          <div class="party-section" style="margin-top: 16px">
-            <h4 class="section-subtitle">👥 参与方</h4>
-            <div class="party-row">
-              <!-- A 方 -->
-              <a-card size="small" class="party-card party-card-a">
-                <template #title>
-                  <span class="party-icon">🅰️</span>
-                  <span>A 方</span>
-                </template>
-                <a-descriptions :column="1" size="small" :colon="false">
-                  <a-descriptions-item label="节点">
-                    <a-typography-paragraph v-if="currentTask.partyANodeId" copyable style="margin: 0">{{ currentTask.partyANodeId }}</a-typography-paragraph>
-                    <span v-else>-</span>
-                  </a-descriptions-item>
-                  <a-descriptions-item label="数据路径" v-if="currentTask.partyADataPath">
-                    <code>{{ currentTask.partyADataPath }}</code>
-                  </a-descriptions-item>
-                </a-descriptions>
-              </a-card>
-              <!-- B 方 -->
-              <a-card size="small" class="party-card party-card-b">
-                <template #title>
-                  <span class="party-icon">🅱️</span>
-                  <span>B 方</span>
-                </template>
-                <a-descriptions :column="1" size="small" :colon="false">
-                  <a-descriptions-item label="节点">
-                    <a-typography-paragraph v-if="currentTask.partyBNodeId" copyable style="margin: 0">{{ currentTask.partyBNodeId }}</a-typography-paragraph>
-                    <span v-else>-</span>
-                  </a-descriptions-item>
-                  <a-descriptions-item label="数据路径" v-if="currentTask.partyBDataPath">
-                    <code>{{ currentTask.partyBDataPath }}</code>
-                  </a-descriptions-item>
-                </a-descriptions>
-              </a-card>
-            </div>
-            <!-- 参与方列表（多参与方时） -->
-            <div v-if="(currentTask.participants || '').split(',').filter(x => x.trim()).length > 0" class="participants-tags" style="margin-top: 8px">
-              <span style="color: #595959; margin-right: 8px">参与方列表：</span>
-              <a-tag v-for="p in (currentTask.participants || '').split(',').filter(x => x.trim())" :key="p" color="blue" style="margin: 2px">{{ p.trim() }}</a-tag>
-            </div>
-          </div>
-
-          <!-- 任务参数区（按参与方分组） -->
+          <!-- 任务参数区 -->
           <div v-if="taskParams && Object.keys(taskParams).length > 0" class="task-params-section" style="margin-top: 16px">
             <h4 class="section-subtitle">📋 任务参数</h4>
 
@@ -114,50 +70,13 @@
               size="small"
               bordered
               title="基础参数"
+              :labelStyle="{ width: '120px', justifyContent: 'flex-end' }"
               style="margin-top: 8px"
             >
               <a-descriptions-item v-for="item in getParamGroup('basic')" :key="item.key" :label="item.label">
                 {{ item.value || '-' }}
               </a-descriptions-item>
             </a-descriptions>
-
-            <!-- A 方参数 -->
-            <a-card
-              v-if="getParamGroup('partyA').length > 0"
-              size="small"
-              class="party-card party-card-a"
-              style="margin-top: 16px"
-            >
-              <template #title>
-                <span class="party-icon">🅰️</span>
-                <span>A 方参数</span>
-              </template>
-              <a-descriptions :column="1" size="small" :colon="false">
-                <a-descriptions-item v-for="item in getParamGroup('partyA')" :key="item.key" :label="item.label">
-                  <code v-if="isCodeLike(item.value)">{{ item.value || '-' }}</code>
-                  <span v-else>{{ item.value || '-' }}</span>
-                </a-descriptions-item>
-              </a-descriptions>
-            </a-card>
-
-            <!-- B 方参数 -->
-            <a-card
-              v-if="getParamGroup('partyB').length > 0"
-              size="small"
-              class="party-card party-card-b"
-              style="margin-top: 16px"
-            >
-              <template #title>
-                <span class="party-icon">🅱️</span>
-                <span>B 方参数</span>
-              </template>
-              <a-descriptions :column="1" size="small" :colon="false">
-                <a-descriptions-item v-for="item in getParamGroup('partyB')" :key="item.key" :label="item.label">
-                  <code v-if="isCodeLike(item.value)">{{ item.value || '-' }}</code>
-                  <span v-else>{{ item.value || '-' }}</span>
-                </a-descriptions-item>
-              </a-descriptions>
-            </a-card>
 
             <!-- 服务端参数（PIR） -->
             <a-card
@@ -170,7 +89,7 @@
                 <span class="party-icon">🗄️</span>
                 <span>服务端参数</span>
               </template>
-              <a-descriptions :column="1" size="small" :colon="false">
+              <a-descriptions :column="2" size="small" :colon="false" :labelStyle="{ width: '110px', justifyContent: 'flex-end' }">
                 <a-descriptions-item v-for="item in getParamGroup('server')" :key="item.key" :label="item.label">
                   <code v-if="isCodeLike(item.value)">{{ item.value || '-' }}</code>
                   <span v-else>{{ item.value || '-' }}</span>
@@ -189,7 +108,7 @@
                 <span class="party-icon">🔍</span>
                 <span>客户端参数</span>
               </template>
-              <a-descriptions :column="1" size="small" :colon="false">
+              <a-descriptions :column="2" size="small" :colon="false" :labelStyle="{ width: '110px', justifyContent: 'flex-end' }">
                 <a-descriptions-item v-for="item in getParamGroup('client')" :key="item.key" :label="item.label">
                   <code v-if="isCodeLike(item.value)">{{ item.value || '-' }}</code>
                   <span v-else>{{ item.value || '-' }}</span>
@@ -229,14 +148,14 @@
             <a-empty v-if="!parsedResult" description="暂无执行结果" />
             <template v-else-if="isPsiResult">
               <!-- PSI 结果展示 -->
-              <a-descriptions :column="2" size="small" bordered>
+              <a-descriptions :column="2" size="small" bordered :labelStyle="{ width: '120px', justifyContent: 'flex-end' }">
                 <a-descriptions-item label="协议">{{ parsedResult.protocol || 'ECPSI' }}</a-descriptions-item>
                 <a-descriptions-item label="Ray Head">{{ parsedResult.ray_head_url || '-' }}</a-descriptions-item>
                 <a-descriptions-item label="Job ID" :span="2">
                   <a-typography-paragraph copyable style="margin: 0">{{ parsedResult.job_id || '-' }}</a-typography-paragraph>
                 </a-descriptions-item>
-                <a-descriptions-item label="A方数据量">{{ parsedResult.party_a_count || 0 }}</a-descriptions-item>
-                <a-descriptions-item label="B方数据量">{{ parsedResult.party_b_count || 0 }}</a-descriptions-item>
+                <a-descriptions-item label="参与方1数据量">{{ parsedResult.party_a_count || 0 }}</a-descriptions-item>
+                <a-descriptions-item label="参与方2数据量">{{ parsedResult.party_b_count || 0 }}</a-descriptions-item>
                 <a-descriptions-item label="交集数量" :span="2">
                   <a-badge :count="parsedResult.intersection_count || 0" :number-style="{backgroundColor: '#52c41a'}" />
                 </a-descriptions-item>
@@ -256,7 +175,7 @@
             </template>
             <template v-else-if="isFlResult">
               <!-- FL/VFL 结果展示 -->
-              <a-descriptions :column="2" size="small" bordered>
+              <a-descriptions :column="2" size="small" bordered :labelStyle="{ width: '120px', justifyContent: 'flex-end' }">
                 <a-descriptions-item label="Ray Head">{{ parsedResult.ray_head_url || '-' }}</a-descriptions-item>
                 <a-descriptions-item label="交付模式">{{ parsedResult.deliveryMode || '-' }}</a-descriptions-item>
                 <a-descriptions-item label="执行消息" :span="2">{{ parsedResult.message || '-' }}</a-descriptions-item>
@@ -265,7 +184,7 @@
               <a-row :gutter="16">
                 <a-col :span="12" v-if="parsedResult.party_alice">
                   <a-card title="Alice 方" size="small">
-                    <a-descriptions :column="1" size="small">
+                    <a-descriptions :column="1" size="small" :labelStyle="{ width: '88px', justifyContent: 'flex-end' }">
                       <a-descriptions-item label="状态">
                         <a-tag :color="parsedResult.party_alice.status === 'SUCCEEDED' ? 'green' : 'red'">
                           {{ parsedResult.party_alice.status }}
@@ -287,7 +206,7 @@
                 </a-col>
                 <a-col :span="12" v-if="parsedResult.party_bob && parsedResult.deliveryMode === 'ALL_PARTIES'">
                   <a-card title="Bob 方" size="small">
-                    <a-descriptions :column="1" size="small">
+                    <a-descriptions :column="1" size="small" :labelStyle="{ width: '88px', justifyContent: 'flex-end' }">
                       <a-descriptions-item label="状态">
                         <a-tag :color="parsedResult.party_bob.status === 'SUCCEEDED' ? 'green' : 'red'">
                           {{ parsedResult.party_bob.status }}
@@ -310,7 +229,7 @@
               </a-row>
               <a-alert v-if="parsedResult.deliveryMode === 'AGGREGATOR_ONLY'" message="聚合模式：仅 Alice 方保存聚合模型" type="info" show-icon style="margin-top: 16px" />
             </template>
-            <a-descriptions v-else :column="2" size="small" bordered>
+            <a-descriptions v-else :column="2" size="small" bordered :labelStyle="{ width: '120px', justifyContent: 'flex-end' }">
               <a-descriptions-item label="执行消息" :span="2">{{ parsedResult.message || '-' }}</a-descriptions-item>
             </a-descriptions>
           </template>
@@ -410,18 +329,18 @@ const isFlResult = computed(() => {
 const formatParamKey = (key) => {
   const keyMap = {
     // 通用
-    'partyANodeId': 'A方节点ID',
-    'partyBNodeId': 'B方节点ID',
-    'partyADataPath': 'A方数据路径',
-    'partyBDataPath': 'B方数据路径',
+    'partyANodeId': '参与方1节点ID',
+    'partyBNodeId': '参与方2节点ID',
+    'partyADataPath': '参与方1数据路径',
+    'partyBDataPath': '参与方2数据路径',
     'nodeMode': '节点模式',
     'computeType': '计算类型',
     'algorithm': '算法',
     'selfParty': '本方角色',
-    'partyACrossSiloAddress': 'A方跨域通信地址',
-    'partyBCrossSiloAddress': 'B方跨域通信地址',
-    'partyASpuAddress': 'A方SPU地址',
-    'partyBSpuAddress': 'B方SPU地址',
+    'partyACrossSiloAddress': '参与方1跨域通信地址',
+    'partyBCrossSiloAddress': '参与方2跨域通信地址',
+    'partyASpuAddress': '参与方1SPU地址',
+    'partyBSpuAddress': '参与方2SPU地址',
     // PSI
     'keyColumn': '关联键',
     'protocol': '协议',
@@ -439,8 +358,8 @@ const formatParamKey = (key) => {
     // 纵向联邦 (VFL)
     'idColumn': '样本ID列',
     'labelOwner': '标签拥有方',
-    'partyAFeatureColumns': 'A方特征列',
-    'partyBFeatureColumns': 'B方特征列',
+    'partyAFeatureColumns': '参与方1特征列',
+    'partyBFeatureColumns': '参与方2特征列',
     // PIR
     'queryColumn': '查询列',
     'databasePath': '数据库路径',
@@ -583,7 +502,7 @@ const getTaskStatusText = (status) => {
 }
 
 const getTaskTypeText = (type) => {
-  const texts = { 1: 'PSI', 2: 'MPC', 3: '横向联邦', 5: '纵向联邦', 6: 'DAG任务' }
+  const texts = { 1: '隐私求交', 2: '多方安全计算', 3: '横向联邦', 4: '自定义代码', 5: '纵向联邦', 6: '复合任务', 7: '组件DAG', 8: '隐匿查询' }
   return texts[type] || '未知'
 }
 
@@ -901,7 +820,7 @@ onMounted(() => {
   border-radius: 4px;
   color: white;
 }
-/* A 方：蓝色 */
+/* 参与方1：蓝色 */
 .party-card-a :deep(.ant-card-head) {
   background: #e6f4ff;
   border-bottom-color: #91caff;
@@ -909,7 +828,7 @@ onMounted(() => {
 .party-card-a .party-icon {
   background: #1677ff;
 }
-/* B 方：紫色 */
+/* 参与方2：紫色 */
 .party-card-b :deep(.ant-card-head) {
   background: #f9f0ff;
   border-bottom-color: #d3adf7;

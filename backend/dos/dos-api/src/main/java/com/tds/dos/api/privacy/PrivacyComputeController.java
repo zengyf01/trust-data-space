@@ -186,6 +186,19 @@ public class PrivacyComputeController {
         String resultType = (String) params.getOrDefault("resultType", "INTERSECTION");
         String nodeMode = (String) params.getOrDefault("nodeMode", "RAY");
 
+        // 必填参数校验
+        String missing = firstMissing(
+            entry("taskName（任务名称）", taskName),
+            entry("keyColumn（关联键列）", keyColumn),
+            entry("partyANodeId（参与方1节点）", partyANodeId),
+            entry("partyBNodeId（参与方2节点）", partyBNodeId),
+            entry("partyADataPath（参与方1数据路径）", partyADataPath),
+            entry("partyBDataPath（参与方2数据路径）", partyBDataPath)
+        );
+        if (missing != null) {
+            return ApiResponse.error("参数缺失: " + missing);
+        }
+
         // 构建任务参数
         Map<String, Object> taskParams = new HashMap<>();
         taskParams.put("taskName", taskName);
@@ -264,14 +277,18 @@ public class PrivacyComputeController {
         String queryValue = (String) params.get("queryValue");
         String pirType = (String) params.getOrDefault("pirType", "SealPIR");
 
-        if (serverNodeId == null || clientNodeId == null) {
-            return ApiResponse.error("serverNodeId 和 clientNodeId 不能为空");
-        }
-        if (inputPath == null || keyColumn == null) {
-            return ApiResponse.error("inputPath、keyColumn 不能为空");
-        }
-        if (queryValue == null) {
-            return ApiResponse.error("queryValue 不能为空");
+        // 必填参数校验
+        String missing = firstMissing(
+            entry("taskName（任务名称）", taskName),
+            entry("pirType（PIR协议）", pirType),
+            entry("serverNodeId（服务端节点）", serverNodeId),
+            entry("clientNodeId（客户端节点）", clientNodeId),
+            entry("inputPath（数据路径）", inputPath),
+            entry("keyColumn（键列）", keyColumn),
+            entry("queryValue（查询值）", queryValue)
+        );
+        if (missing != null) {
+            return ApiResponse.error("参数缺失: " + missing);
         }
 
         Map<String, Object> taskParams = new java.util.HashMap<>();
@@ -328,6 +345,23 @@ public class PrivacyComputeController {
         List<String> participants = (List<String>) params.get("participants");
         String labelColumn = (String) params.get("labelColumn");
         List<String> featureColumns = (List<String>) params.get("featureColumns");
+        String partyANodeId = (String) params.get("partyANodeId");
+        String partyBNodeId = (String) params.get("partyBNodeId");
+        String partyADataPath = (String) params.get("partyADataPath");
+        String partyBDataPath = (String) params.get("partyBDataPath");
+
+        // 必填参数校验
+        String missing = firstMissing(
+            entry("taskName（任务名称）", taskName),
+            entry("labelColumn（标签列）", labelColumn),
+            entry("partyANodeId（参与方1节点）", partyANodeId),
+            entry("partyBNodeId（参与方2节点）", partyBNodeId),
+            entry("partyADataPath（参与方1数据路径）", partyADataPath),
+            entry("partyBDataPath（参与方2数据路径）", partyBDataPath)
+        );
+        if (missing != null) {
+            return ApiResponse.error("参数缺失: " + missing);
+        }
 
         if (taskName != null) params.put("name", taskName);
         String taskId = privacyComputeService.createFederatedLearningTask(
@@ -349,6 +383,35 @@ public class PrivacyComputeController {
         List<String> participants = (List<String>) params.get("participants");
         String labelColumn = (String) params.get("labelColumn");
         Map<String, List<String>> featureColumns = (Map<String, List<String>>) params.get("featureColumns");
+        String idColumn = (String) params.get("idColumn");
+        String labelOwner = (String) params.get("labelOwner");
+        String partyANodeId = (String) params.get("partyANodeId");
+        String partyBNodeId = (String) params.get("partyBNodeId");
+        String partyADataPath = (String) params.get("partyADataPath");
+        String partyBDataPath = (String) params.get("partyBDataPath");
+
+        // 必填参数校验
+        String missing = firstMissing(
+            entry("taskName（任务名称）", taskName),
+            entry("labelColumn（标签列）", labelColumn),
+            entry("idColumn（样本ID列）", idColumn),
+            entry("labelOwner（标签拥有方）", labelOwner),
+            entry("partyANodeId（参与方1节点）", partyANodeId),
+            entry("partyBNodeId（参与方2节点）", partyBNodeId),
+            entry("partyADataPath（参与方1数据路径）", partyADataPath),
+            entry("partyBDataPath（参与方2数据路径）", partyBDataPath)
+        );
+        if (missing != null) {
+            return ApiResponse.error("参数缺失: " + missing);
+        }
+        List<String> partyAFeats = featureColumns == null ? null : featureColumns.get("alice");
+        List<String> partyBFeats = featureColumns == null ? null : featureColumns.get("bob");
+        if (partyAFeats == null || partyAFeats.isEmpty()) {
+            return ApiResponse.error("参数缺失: partyAFeatureColumns（参与方1特征列）");
+        }
+        if (partyBFeats == null || partyBFeats.isEmpty()) {
+            return ApiResponse.error("参数缺失: partyBFeatureColumns（参与方2特征列）");
+        }
 
         if (taskName != null) params.put("name", taskName);
         String taskId = privacyComputeService.createVerticalFlTask(
@@ -498,6 +561,26 @@ public class PrivacyComputeController {
     }
 
     // ==================== 辅助方法 ====================
+
+    /**
+     * 返回首个空白字段的展示名（"字段名（中文）"），全部非空时返回 null
+     */
+    private static String firstMissing(java.util.Map.Entry<String, String>... entries) {
+        for (java.util.Map.Entry<String, String> e : entries) {
+            String value = e.getValue();
+            if (value == null || value.trim().isEmpty()) {
+                return e.getKey();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 便捷构造 Entry
+     */
+    private static java.util.Map.Entry<String, String> entry(String key, String value) {
+        return new java.util.AbstractMap.SimpleEntry<>(key, value);
+    }
 
     private String getStatusDescription(Integer status) {
         if (status == null) return "UNKNOWN";

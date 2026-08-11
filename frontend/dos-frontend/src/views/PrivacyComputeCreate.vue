@@ -1,10 +1,10 @@
 <template>
-  <div>
+  <div class="task-create-form">
     <a-card title="创建隐私计算任务">
       <a-tabs v-model:activeKey="createType" tab-position="left" style="min-height: 500px">
-        <!-- PSI 求交 -->
-        <a-tab-pane key="psi" tab="PSI 求交">
-          <a-form :model="psiForm" layout="vertical">
+        <!-- 隐私求交 -->
+        <a-tab-pane key="psi" tab="隐私求交">
+          <a-form :model="psiForm" layout="horizontal">
             <a-divider orientation="left" plain>基础信息</a-divider>
             <a-row :gutter="16">
               <a-col :span="12">
@@ -20,44 +20,42 @@
             </a-row>
             <a-divider orientation="left" plain><span style="font-size: 14px; font-weight: 600">👥 参与方配置</span></a-divider>
             <a-row :gutter="16">
-              <!-- A 方区域 -->
+              <!-- 参与方1区域 -->
               <a-col :span="12">
                 <a-card size="small" class="party-card party-card-a">
                   <template #title>
                     <span class="party-card-title">
-                      <span class="party-icon">🅰️</span>
-                      <span>A 方（数据提供方）</span>
+                      <span>参与方 1（数据提供方）</span>
                     </span>
                   </template>
-                  <a-form-item label="A 方节点" required>
-                    <a-select v-model:value="psiForm.partyANodeId" placeholder="选择 A 方节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
+                  <a-form-item label="节点" required>
+                    <a-select v-model:value="psiForm.partyANodeId" placeholder="选择节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
                       <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId" :disabled="node.nodeId === psiForm.partyBNodeId">
                         {{ node.nodeName }} ({{ node.nodeMode }})
                       </a-select-option>
                     </a-select>
                   </a-form-item>
-                  <a-form-item label="A 方数据路径" required>
+                  <a-form-item label="数据路径" required>
                     <a-input v-model:value="psiForm.partyADataPath" placeholder="/data/party_a.csv" />
                   </a-form-item>
                 </a-card>
               </a-col>
-              <!-- B 方区域 -->
+              <!-- 参与方2区域 -->
               <a-col :span="12">
                 <a-card size="small" class="party-card party-card-b">
                   <template #title>
                     <span class="party-card-title">
-                      <span class="party-icon">🅱️</span>
-                      <span>B 方（数据提供方）</span>
+                      <span>参与方 2（数据提供方）</span>
                     </span>
                   </template>
-                  <a-form-item label="B 方节点" required>
-                    <a-select v-model:value="psiForm.partyBNodeId" placeholder="选择 B 方节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
+                  <a-form-item label="节点" required>
+                    <a-select v-model:value="psiForm.partyBNodeId" placeholder="选择节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
                       <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId" :disabled="node.nodeId === psiForm.partyANodeId">
                         {{ node.nodeName }} ({{ node.nodeMode }})
                       </a-select-option>
                     </a-select>
                   </a-form-item>
-                  <a-form-item label="B 方数据路径" required>
+                  <a-form-item label="数据路径" required>
                     <a-input v-model:value="psiForm.partyBDataPath" placeholder="/data/party_b.csv" />
                   </a-form-item>
                 </a-card>
@@ -109,296 +107,17 @@
             </a-row>
           </a-form>
         </a-tab-pane>
-
-        <!-- MPC 多方计算 -->
-        <a-tab-pane key="mpc" tab="MPC 多方计算">
-          <a-form :model="mpcForm" layout="vertical">
-            <a-divider orientation="left" plain>基础信息</a-divider>
-            <a-row :gutter="16">
-              <a-col :span="12">
-                <a-form-item label="任务名称" required>
-                  <a-input v-model:value="mpcForm.taskName" placeholder="请输入任务名称" />
-                </a-form-item>
-              </a-col>
-              <a-col :span="12">
-                <a-form-item label="算法名称" required>
-                  <a-select v-model:value="mpcForm.algorithm" placeholder="选择算法">
-                    <a-select-option value="SecureSum">安全求和</a-select-option>
-                    <a-select-option value="SecureComparison">安全比较</a-select-option>
-                    <a-select-option value="GarbledCircuit">混淆电路</a-select-option>
-                  </a-select>
-                </a-form-item>
-              </a-col>
-            </a-row>
-            <a-divider orientation="left" plain>参与方</a-divider>
-            <a-form-item label="参与方列表" required>
-              <a-select mode="tags" v-model:value="mpcForm.participants" placeholder="输入参与方ID，按回车确认">
-              </a-select>
-            </a-form-item>
-            <a-divider />
-            <a-row>
-              <a-col :span="24" style="text-align: right">
-                <a-space>
-                  <a-button @click="handleCancel">取消</a-button>
-                  <a-button @click="handleCreateMpc" :loading="mpcLoading">创建任务</a-button>
-                  <a-button
-                    type="primary"
-                    :disabled="!mpcCreatedTaskId"
-                    :loading="executing"
-                    @click="handleExecuteTask(mpcCreatedTaskId, 'MPC')"
-                  >
-                    执行任务
-                  </a-button>
-                </a-space>
-              </a-col>
-            </a-row>
-          </a-form>
-        </a-tab-pane>
-
-        <!-- 联邦学习（横向/纵向合并，下拉切换） -->
-        <a-tab-pane key="fl" tab="联邦学习">
-          <a-form layout="vertical" :style="{ rowGap: '12px' }">
-            <a-card size="small" title="联邦类型" :body-style="{ padding: '12px 16px' }">
-              <a-form-item label="选择联邦类型" required style="max-width: 360px; margin-bottom: 0">
-                <a-select v-model:value="flMode" placeholder="请选择联邦类型" size="large">
-                  <a-select-option value="horizontal">
-                    <span style="font-weight: 500">横向联邦</span>
-                    <span style="color: #999; margin-left: 8px">相同特征 / 不同样本</span>
-                  </a-select-option>
-                  <a-select-option value="vertical">
-                    <span style="font-weight: 500">纵向联邦</span>
-                    <span style="color: #999; margin-left: 8px">相同样本 / 不同特征</span>
-                  </a-select-option>
-                </a-select>
-              </a-form-item>
-            </a-card>
-
-            <a-alert
-              v-if="flMode === 'horizontal'"
-              message="横向联邦：各方拥有相同的特征列、不同的样本数据，适用于跨机构联合建模相同业务场景（如多家医院联合训练疾病预测模型）。"
-              type="info"
-              show-icon
-              style="margin: 8px 0"
-            />
-            <a-alert
-              v-else-if="flMode === 'vertical'"
-              message="纵向联邦：各方拥有相同的样本ID、不同的特征列，适用于联合不同维度的数据训练模型（如银行+电商联合风控建模）。"
-              type="info"
-              show-icon
-              style="margin: 8px 0"
-            />
-
-            <!-- 横向联邦表单 -->
-            <template v-if="flMode === 'horizontal'">
-              <a-form :model="flForm" :style="{ rowGap: '12px' }">
-                <a-row :gutter="16">
-                  <a-col :span="24">
-                    <a-divider orientation="left" plain style="margin: 4px 0 12px">基础信息</a-divider>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="任务名称" required>
-                      <a-input v-model:value="flForm.taskName" placeholder="请输入任务名称" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="模型类型">
-                      <a-select v-model:value="flForm.modelType" placeholder="选择模型">
-                        <a-select-option value="LR">逻辑回归 (LR)</a-select-option>
-                        <a-select-option value="NN">神经网络 (NN)</a-select-option>
-                        <a-select-option value="XGB">梯度提升 (XGB)</a-select-option>
-                      </a-select>
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="16">
-                  <a-col :span="24">
-                    <a-divider orientation="left" plain style="margin: 4px 0 12px">数据配置</a-divider>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="标签列" required>
-                      <a-input v-model:value="flForm.labelColumn" placeholder="如: label, target" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="特征列" required>
-                      <a-select mode="tags" v-model:value="flForm.featureColumns" placeholder="输入特征列，按回车确认" />
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="16">
-                  <a-col :span="24">
-                    <a-divider orientation="left" plain style="margin: 4px 0 12px">训练参数</a-divider>
-                  </a-col>
-                  <a-col :span="8">
-                    <a-form-item label="参与方" required>
-                      <a-select mode="tags" v-model:value="flForm.participants" placeholder="输入参与方ID" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="8">
-                    <a-form-item label="轮次 (Epochs)">
-                      <a-input-number v-model:value="flForm.epochs" :min="1" :max="100" style="width: 100%" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="8">
-                    <a-form-item label="批量大小">
-                      <a-input-number v-model:value="flForm.batchSize" :min="1" :max="1024" style="width: 100%" />
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="16">
-                  <a-col :span="12">
-                    <a-form-item label="交付模式">
-                      <a-select v-model:value="flForm.deliveryMode" placeholder="选择交付模式">
-                        <a-select-option value="AGGREGATOR_ONLY">聚合方保存模型</a-select-option>
-                        <a-select-option value="ALL_PARTIES">各方保存本地模型</a-select-option>
-                      </a-select>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="学习率">
-                      <a-input-number v-model:value="flForm.learningRate" :min="0.001" :max="1" :step="0.01" style="width: 100%" />
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-              </a-form>
-            </template>
-
-            <!-- 纵向联邦表单 -->
-            <template v-if="flMode === 'vertical'">
-              <a-form :model="vflForm" :style="{ rowGap: '12px' }">
-                <a-row :gutter="16">
-                  <a-col :span="24">
-                    <a-divider orientation="left" plain style="margin: 4px 0 12px">基础信息</a-divider>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="任务名称" required>
-                      <a-input v-model:value="vflForm.taskName" placeholder="请输入任务名称" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="样本ID列" required>
-                      <a-input v-model:value="vflForm.idColumn" placeholder="如: user_id" />
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="16">
-                  <a-col :span="12">
-                    <a-form-item label="标签列" required>
-                      <a-input v-model:value="vflForm.labelColumn" placeholder="如: label, target" />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="标签拥有方" required>
-                      <a-radio-group v-model:value="vflForm.labelOwner">
-                        <a-radio value="alice">Alice（A方）</a-radio>
-                        <a-radio value="bob">Bob（B方）</a-radio>
-                      </a-radio-group>
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="16">
-                  <a-col :span="12">
-                    <a-form-item label="节点模式">
-                      <a-select v-model:value="vflForm.nodeMode">
-                        <a-select-option value="RAY">RAY</a-select-option>
-                        <a-select-option value="KUSCIA">KUSCIA</a-select-option>
-                      </a-select>
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-
-                <a-row :gutter="16">
-                  <a-col :span="24">
-                    <a-divider orientation="left" plain style="margin: 4px 0 12px"><span style="font-size: 14px; font-weight: 600">👥 参与方配置</span></a-divider>
-                  </a-col>
-                  <!-- A 方区域 -->
-                  <a-col :span="12">
-                    <a-card size="small" :body-style="{ padding: '12px 16px' }" class="party-card party-card-a">
-                      <template #title>
-                        <span class="party-card-title">
-                          <span class="party-icon">🅰️</span>
-                          <span>A 方（数据提供方）</span>
-                        </span>
-                      </template>
-                      <a-form-item label="A 方节点" required>
-                        <a-select v-model:value="vflForm.partyANodeId" placeholder="选择 A 方节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
-                          <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId" :disabled="node.nodeId === vflForm.partyBNodeId">
-                            {{ node.nodeName }} ({{ node.nodeMode }})
-                          </a-select-option>
-                        </a-select>
-                      </a-form-item>
-                      <a-form-item label="A 方数据路径" required>
-                        <a-input v-model:value="vflForm.partyADataPath" placeholder="/data/party_a.csv" />
-                      </a-form-item>
-                      <a-form-item label="A 方特征列" required>
-                        <a-select mode="tags" v-model:value="vflForm.partyAFeatureColumns" placeholder="输入特征列，按回车确认" />
-                      </a-form-item>
-                    </a-card>
-                  </a-col>
-                  <!-- B 方区域 -->
-                  <a-col :span="12">
-                    <a-card size="small" :body-style="{ padding: '12px 16px' }" class="party-card party-card-b">
-                      <template #title>
-                        <span class="party-card-title">
-                          <span class="party-icon">🅱️</span>
-                          <span>B 方（数据提供方）</span>
-                        </span>
-                      </template>
-                      <a-form-item label="B 方节点" required>
-                        <a-select v-model:value="vflForm.partyBNodeId" placeholder="选择 B 方节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
-                          <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId" :disabled="node.nodeId === vflForm.partyANodeId">
-                            {{ node.nodeName }} ({{ node.nodeMode }})
-                          </a-select-option>
-                        </a-select>
-                      </a-form-item>
-                      <a-form-item label="B 方数据路径" required>
-                        <a-input v-model:value="vflForm.partyBDataPath" placeholder="/data/party_b.csv" />
-                      </a-form-item>
-                      <a-form-item label="B方特征列" required>
-                        <a-select mode="tags" v-model:value="vflForm.partyBFeatureColumns" placeholder="输入特征列，按回车确认" />
-                      </a-form-item>
-                    </a-card>
-                  </a-col>
-                </a-row>
-              </a-form>
-            </template>
-
-            <a-divider />
-            <a-row>
-              <a-col :span="24" style="text-align: right">
-                <a-space>
-                  <a-button @click="handleCancel">取消</a-button>
-                  <a-button
-                    @click="flMode === 'vertical' ? handleCreateVfl() : handleCreateFl()"
-                    :loading="flMode === 'vertical' ? vflLoading : flLoading"
-                  >
-                    创建任务
-                  </a-button>
-                  <a-button
-                    type="primary"
-                    :disabled="!(flMode === 'vertical' ? vflCreatedTaskId : flCreatedTaskId)"
-                    :loading="executing"
-                    @click="handleExecuteTask(flMode === 'vertical' ? vflCreatedTaskId : flCreatedTaskId, flMode === 'vertical' ? '纵向联邦' : '横向联邦')"
-                  >
-                    执行任务
-                  </a-button>
-                </a-space>
-              </a-col>
-            </a-row>
-          </a-form>
-        </a-tab-pane>
-
-        <!-- PIR 隐匿查询 -->
-        <a-tab-pane key="pir" tab="PIR 隐匿查询">
-          <a-form :model="pirForm" layout="vertical">
+        <!-- 隐匿查询 -->
+        <a-tab-pane key="pir" tab="隐匿查询">
+          <a-form :model="pirForm" layout="horizontal">
             <a-row :gutter="16">
               <a-col :span="8">
-                <a-form-item label="任务名称">
+                <a-form-item label="任务名称" required>
                   <a-input v-model:value="pirForm.taskName" placeholder="请输入任务名称" />
                 </a-form-item>
               </a-col>
               <a-col :span="8">
-                <a-form-item label="PIR协议">
+                <a-form-item label="PIR协议" required>
                   <a-select v-model:value="pirForm.pirType" placeholder="选择PIR协议">
                     <a-select-option value="SealPIR">
                       <span style="font-weight: 500">SealPIR</span>
@@ -433,18 +152,18 @@
                       <span>服务端（数据提供方）</span>
                     </span>
                   </template>
-                  <a-form-item label="服务端节点">
-                    <a-select v-model:value="pirForm.serverNodeId" placeholder="选择服务端节点">
+                  <a-form-item label="节点" required>
+                    <a-select v-model:value="pirForm.serverNodeId" placeholder="选择节点">
                       <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId">
                         {{ node.nodeName }} ({{ node.nodeId }})
                       </a-select-option>
                     </a-select>
                   </a-form-item>
-                  <a-form-item label="数据文件路径">
+                  <a-form-item label="数据路径" required>
                     <a-input v-model:value="pirForm.inputPath" placeholder="/data/data.csv" />
                   </a-form-item>
-                  <a-form-item label="键列（查询依据）">
-                    <a-input v-model:value="pirForm.keyColumn" placeholder="如: id, email" />
+                  <a-form-item label="键列" required>
+                    <a-input v-model:value="pirForm.keyColumn" placeholder="查询依据列，如: id, email" />
                   </a-form-item>
                   <a-form-item label="返回列">
                     <a-input v-model:value="pirForm.labelColumns" placeholder="如: name,phone,email（逗号分隔）" />
@@ -460,14 +179,14 @@
                       <span>客户端（查询方）</span>
                     </span>
                   </template>
-                  <a-form-item label="客户端节点">
-                    <a-select v-model:value="pirForm.clientNodeId" placeholder="选择客户端节点">
+                  <a-form-item label="节点" required>
+                    <a-select v-model:value="pirForm.clientNodeId" placeholder="选择节点">
                       <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId">
                         {{ node.nodeName }} ({{ node.nodeId }})
                       </a-select-option>
                     </a-select>
                   </a-form-item>
-                  <a-form-item label="查询值">
+                  <a-form-item label="查询值" required>
                     <a-input v-model:value="pirForm.queryValue" placeholder="如: test@example.com 或 1" />
                   </a-form-item>
                 </a-card>
@@ -493,161 +212,279 @@
           </a-form>
         </a-tab-pane>
 
-        <!-- DAG 工作流 -->
-        <a-tab-pane key="dag" tab="DAG 工作流">
-          <a-row :gutter="16">
-            <!-- 左侧组件面板 -->
-            <a-col :span="5">
-              <a-card title="组件库" size="small">
-                <a-collapse v-model:activeKey="activeComponentKey">
-                  <a-collapse-panel key="data" header="数据输入" :style="{ padding: '0' }">
-                    <div v-for="comp in componentList.data" :key="comp.id" class="component-item" @click="addComponentToCanvas(comp)">
-                      <database-outlined /> {{ comp.label }}
-                    </div>
-                  </a-collapse-panel>
-                  <a-collapse-panel key="alignment" header="数据对齐">
-                    <div v-for="comp in componentList.alignment" :key="comp.id" class="component-item" @click="addComponentToCanvas(comp)">
-                      <share-alt-outlined /> {{ comp.label }}
-                    </div>
-                  </a-collapse-panel>
-                  <a-collapse-panel key="filter" header="数据过滤">
-                    <div v-for="comp in componentList.filter" :key="comp.id" class="component-item" @click="addComponentToCanvas(comp)">
-                      <filter-outlined /> {{ comp.label }}
-                    </div>
-                  </a-collapse-panel>
-                  <a-collapse-panel key="preprocessing" header="预处理">
-                    <div v-for="comp in componentList.preprocessing" :key="comp.id" class="component-item" @click="addComponentToCanvas(comp)">
-                      <bar-chart-outlined /> {{ comp.label }}
-                    </div>
-                  </a-collapse-panel>
-                  <a-collapse-panel key="model" header="模型">
-                    <div v-for="comp in componentList.model" :key="comp.id" class="component-item" @click="addComponentToCanvas(comp)">
-                      <ai-icon-outlined /> {{ comp.label }}
-                    </div>
-                  </a-collapse-panel>
-                  <a-collapse-panel key="output" header="数据输出">
-                    <div v-for="comp in componentList.output" :key="comp.id" class="component-item" @click="addComponentToCanvas(comp)">
-                      <export-outlined /> {{ comp.label }}
-                    </div>
-                  </a-collapse-panel>
-                </a-collapse>
-              </a-card>
-            </a-col>
+        <!-- 联邦学习（横向/纵向合并，下拉切换） -->
+        <a-tab-pane key="fl" tab="联邦学习">
+          <a-form layout="horizontal">
+            <a-card size="small" title="联邦类型">
+              <a-form-item label="选择联邦类型" required style="max-width: 360px; margin-bottom: 0">
+                <a-select v-model:value="flMode" placeholder="请选择联邦类型" size="large">
+                  <a-select-option value="horizontal">
+                    <span style="font-weight: 500">横向联邦</span>
+                    <span style="color: #999; margin-left: 8px">相同特征 / 不同样本</span>
+                  </a-select-option>
+                  <a-select-option value="vertical">
+                    <span style="font-weight: 500">纵向联邦</span>
+                    <span style="color: #999; margin-left: 8px">相同样本 / 不同特征</span>
+                  </a-select-option>
+                </a-select>
+              </a-form-item>
+            </a-card>
 
-            <!-- 中间画布 -->
-            <a-col :span="12">
-              <a-card title="画布" size="small" class="canvas-card">
-                <div class="dag-canvas" ref="dagCanvasRef" @click="selectedDagNode = null">
-                  <div v-if="dagNodes.length === 0" class="canvas-empty">
-                    <inbox-outlined style="font-size: 48px; color: #999" />
-                    <p>点击左侧组件添加到画布</p>
-                  </div>
-                  <div v-else class="nodes-container">
-                    <div
-                      v-for="node in dagNodes"
-                      :key="node.nodeId"
-                      class="dag-node"
-                      :class="{ selected: selectedDagNode?.nodeId === node.nodeId, [getNodeCategory(node.compId)]: true }"
-                      :style="{ left: node.x + 'px', top: node.y + 'px' }"
-                      @click.stop="selectDagNode(node)"
-                    >
-                      <div class="node-header">
-                        <span class="node-label">{{ node.label }}</span>
-                        <close-outlined class="node-delete" @click.stop="deleteDagNode(node.nodeId)" />
-                      </div>
-                      <div class="node-ports">
-                        <div class="port port-output" @click.stop="startEdge(node, 'output')">
-                          <span>输出</span><div class="port-dot"></div>
-                        </div>
-                        <div class="port port-input" @click.stop="startEdge(node, 'input')">
-                          <div class="port-dot"></div><span>输入</span>
-                        </div>
-                      </div>
-                    </div>
-                    <svg class="edges-svg">
-                      <defs><marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#1890ff" /></marker></defs>
-                      <path v-for="(edge, idx) in dagEdges" :key="idx" :d="getEdgePath(edge)" stroke="#1890ff" stroke-width="2" fill="none" marker-end="url(#arrowhead)" />
-                      <path v-if="tempEdge" :d="getTempEdgePath()" stroke="#1890ff" stroke-width="2" stroke-dasharray="5,5" fill="none" />
-                    </svg>
-                  </div>
-                </div>
-                <div class="canvas-toolbar">
-                  <a-button size="small" @click="clearDagCanvas">清空</a-button>
-                  <a-button size="small" @click="previewDag">预览</a-button>
-                </div>
-              </a-card>
-            </a-col>
+            <a-alert
+              v-if="flMode === 'horizontal'"
+              message="横向联邦：各方拥有相同的特征列、不同的样本数据，适用于跨机构联合建模相同业务场景（如多家医院联合训练疾病预测模型）。"
+              type="info"
+              show-icon
+              style="margin: 8px 0"
+            />
+            <a-alert
+              v-else-if="flMode === 'vertical'"
+              message="纵向联邦：各方拥有相同的样本ID、不同的特征列，适用于联合不同维度的数据训练模型（如银行+电商联合风控建模）。"
+              type="info"
+              show-icon
+              style="margin: 8px 0"
+            />
 
-            <!-- 右侧配置面板 -->
-            <a-col :span="7">
-              <a-card title="节点配置" size="small" v-if="selectedDagNode">
-                <a-form :model="selectedDagNode" layout="vertical" size="small">
-                  <a-form-item label="组件ID">
-                    <a-input :value="selectedDagNode.compId" disabled />
-                  </a-form-item>
-                  <a-form-item label="显示名称">
-                    <a-input v-model:value="selectedDagNode.label" />
-                  </a-form-item>
-                  <template v-if="getComponentConfig(selectedDagNode.compId)">
-                    <a-divider>参数配置</a-divider>
-                    <a-form-item v-for="param in getComponentConfig(selectedDagNode.compId)" :key="param.name" :label="param.label">
-                      <a-select v-if="param.type === 'select'" v-model:value="selectedDagNode.attrs[param.name]" :placeholder="param.placeholder">
-                        <a-select-option v-for="opt in param.options" :key="opt.value" :value="opt.value">{{ opt.label }}</a-select-option>
-                      </a-select>
-                      <a-input v-else v-model:value="selectedDagNode.attrs[param.name]" :placeholder="param.placeholder" />
+            <!-- 横向联邦表单 -->
+            <template v-if="flMode === 'horizontal'">
+              <a-form :model="flForm" layout="horizontal">
+                <a-row :gutter="16">
+                  <a-col :span="24">
+                    <a-divider orientation="left" plain style="margin: 4px 0 12px">基础信息</a-divider>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="任务名称" required>
+                      <a-input v-model:value="flForm.taskName" placeholder="请输入任务名称" />
                     </a-form-item>
-                  </template>
-                </a-form>
-              </a-card>
-              <a-card title="节点配置" size="small" v-else>
-                <a-empty description="请选择节点" />
-              </a-card>
-              <a-card title="执行选项" size="small" style="margin-top: 16px">
-                <a-form layout="vertical" size="small">
-                  <a-form-item label="任务名称">
-                    <a-input v-model:value="dagForm.name" placeholder="请输入任务名称" />
-                  </a-form-item>
-                  <a-form-item label="参与节点">
-                    <a-select mode="tags" v-model:value="dagForm.participants" placeholder="输入参与方ID" />
-                  </a-form-item>
-                  <a-form-item label="节点模式">
-                    <a-select v-model:value="dagForm.nodeMode">
-                      <a-select-option value="RAY">RAY</a-select-option>
-                      <a-select-option value="KUSCIA">KUSCIA</a-select-option>
-                    </a-select>
-                  </a-form-item>
-                </a-form>
-              </a-card>
-            </a-col>
-          </a-row>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="模型类型">
+                      <a-select v-model:value="flForm.modelType" placeholder="选择模型">
+                        <a-select-option value="LR">逻辑回归 (LR)</a-select-option>
+                        <a-select-option value="NN">神经网络 (NN)</a-select-option>
+                        <a-select-option value="XGB">梯度提升 (XGB)</a-select-option>
+                      </a-select>
+                    </a-form-item>
+                  </a-col>
+                </a-row>
+                <a-row :gutter="16">
+                  <a-col :span="24">
+                    <a-divider orientation="left" plain style="margin: 4px 0 12px">数据配置（共享特征列）</a-divider>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="标签列" required>
+                      <a-input v-model:value="flForm.labelColumn" placeholder="如: label, target" />
+                    </a-form-item>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="特征列" required>
+                      <a-select mode="tags" v-model:value="flForm.featureColumns" placeholder="输入特征列，按回车确认" />
+                    </a-form-item>
+                  </a-col>
+                </a-row>
+                <a-row :gutter="16">
+                  <a-col :span="24">
+                    <a-divider orientation="left" plain style="margin: 4px 0 12px">训练参数</a-divider>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="训练轮次">
+                      <a-input-number v-model:value="flForm.epochs" :min="1" :max="100" style="width: 100%" />
+                    </a-form-item>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="批量大小">
+                      <a-input-number v-model:value="flForm.batchSize" :min="1" :max="1024" style="width: 100%" />
+                    </a-form-item>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="学习率">
+                      <a-input-number v-model:value="flForm.learningRate" :min="0.001" :max="1" :step="0.01" style="width: 100%" />
+                    </a-form-item>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="交付模式">
+                      <a-select v-model:value="flForm.deliveryMode" placeholder="选择交付模式">
+                        <a-select-option value="AGGREGATOR_ONLY">聚合方保存模型</a-select-option>
+                        <a-select-option value="ALL_PARTIES">各方保存本地模型</a-select-option>
+                      </a-select>
+                    </a-form-item>
+                  </a-col>
+                </a-row>
+                <a-row :gutter="16">
+                  <a-col :span="24">
+                    <a-divider orientation="left" plain style="margin: 4px 0 12px"><span style="font-size: 14px; font-weight: 600">👥 参与方配置</span></a-divider>
+                  </a-col>
+                  <!-- 参与方1区域 -->
+                  <a-col :span="12">
+                    <a-card size="small" class="party-card party-card-a">
+                      <template #title>
+                        <span class="party-card-title">
+                          <span>参与方 1（数据提供方）</span>
+                        </span>
+                      </template>
+                      <a-form-item label="节点" required>
+                        <a-select v-model:value="flForm.partyANodeId" placeholder="选择节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
+                          <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId" :disabled="node.nodeId === flForm.partyBNodeId">
+                            {{ node.nodeName }} ({{ node.nodeMode }})
+                          </a-select-option>
+                        </a-select>
+                      </a-form-item>
+                      <a-form-item label="数据路径" required>
+                        <a-input v-model:value="flForm.partyADataPath" placeholder="/data/party_a.csv" />
+                      </a-form-item>
+                    </a-card>
+                  </a-col>
+                  <!-- 参与方2区域 -->
+                  <a-col :span="12">
+                    <a-card size="small" class="party-card party-card-b">
+                      <template #title>
+                        <span class="party-card-title">
+                          <span>参与方 2（数据提供方）</span>
+                        </span>
+                      </template>
+                      <a-form-item label="节点" required>
+                        <a-select v-model:value="flForm.partyBNodeId" placeholder="选择节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
+                          <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId" :disabled="node.nodeId === flForm.partyANodeId">
+                            {{ node.nodeName }} ({{ node.nodeMode }})
+                          </a-select-option>
+                        </a-select>
+                      </a-form-item>
+                      <a-form-item label="数据路径" required>
+                        <a-input v-model:value="flForm.partyBDataPath" placeholder="/data/party_b.csv" />
+                      </a-form-item>
+                    </a-card>
+                  </a-col>
+                </a-row>
+              </a-form>
+            </template>
+
+            <!-- 纵向联邦表单 -->
+            <template v-if="flMode === 'vertical'">
+              <a-form :model="vflForm" layout="horizontal">
+                <a-row :gutter="16">
+                  <a-col :span="24">
+                    <a-divider orientation="left" plain style="margin: 4px 0 12px">基础信息</a-divider>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="任务名称" required>
+                      <a-input v-model:value="vflForm.taskName" placeholder="请输入任务名称" />
+                    </a-form-item>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="样本ID列" required>
+                      <a-input v-model:value="vflForm.idColumn" placeholder="如: user_id" />
+                    </a-form-item>
+                  </a-col>
+                </a-row>
+                <a-row :gutter="16">
+                  <a-col :span="12">
+                    <a-form-item label="标签列" required>
+                      <a-input v-model:value="vflForm.labelColumn" placeholder="如: label, target" />
+                    </a-form-item>
+                  </a-col>
+                  <a-col :span="12">
+                    <a-form-item label="标签拥有方" required>
+                      <a-radio-group v-model:value="vflForm.labelOwner">
+                        <a-radio value="alice">参与方1</a-radio>
+                        <a-radio value="bob">参与方2</a-radio>
+                      </a-radio-group>
+                    </a-form-item>
+                  </a-col>
+                </a-row>
+                <a-row :gutter="16">
+                  <a-col :span="12">
+                    <a-form-item label="节点模式">
+                      <a-select v-model:value="vflForm.nodeMode">
+                        <a-select-option value="RAY">RAY</a-select-option>
+                        <a-select-option value="KUSCIA">KUSCIA</a-select-option>
+                      </a-select>
+                    </a-form-item>
+                  </a-col>
+                </a-row>
+
+                <a-row :gutter="16">
+                  <a-col :span="24">
+                    <a-divider orientation="left" plain style="margin: 4px 0 12px"><span style="font-size: 14px; font-weight: 600">👥 参与方配置</span></a-divider>
+                  </a-col>
+                  <!-- 参与方1区域 -->
+                  <a-col :span="12">
+                    <a-card size="small" class="party-card party-card-a">
+                      <template #title>
+                        <span class="party-card-title">
+                          <span>参与方 1（数据提供方）</span>
+                        </span>
+                      </template>
+                      <a-form-item label="节点" required>
+                        <a-select v-model:value="vflForm.partyANodeId" placeholder="选择节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
+                          <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId" :disabled="node.nodeId === vflForm.partyBNodeId">
+                            {{ node.nodeName }} ({{ node.nodeMode }})
+                          </a-select-option>
+                        </a-select>
+                      </a-form-item>
+                      <a-form-item label="数据路径" required>
+                        <a-input v-model:value="vflForm.partyADataPath" placeholder="/data/party_a.csv" />
+                      </a-form-item>
+                      <a-form-item label="特征列" required>
+                        <a-select mode="tags" v-model:value="vflForm.partyAFeatureColumns" placeholder="输入特征列，按回车确认" />
+                      </a-form-item>
+                    </a-card>
+                  </a-col>
+                  <!-- 参与方2区域 -->
+                  <a-col :span="12">
+                    <a-card size="small" class="party-card party-card-b">
+                      <template #title>
+                        <span class="party-card-title">
+                          <span>参与方 2（数据提供方）</span>
+                        </span>
+                      </template>
+                      <a-form-item label="节点" required>
+                        <a-select v-model:value="vflForm.partyBNodeId" placeholder="选择节点" show-search :filter-option="filterNodeOption" @change="handleNodeChange">
+                          <a-select-option v-for="node in onlineNodes" :key="node.nodeId" :value="node.nodeId" :disabled="node.nodeId === vflForm.partyANodeId">
+                            {{ node.nodeName }} ({{ node.nodeMode }})
+                          </a-select-option>
+                        </a-select>
+                      </a-form-item>
+                      <a-form-item label="数据路径" required>
+                        <a-input v-model:value="vflForm.partyBDataPath" placeholder="/data/party_b.csv" />
+                      </a-form-item>
+                      <a-form-item label="特征列" required>
+                        <a-select mode="tags" v-model:value="vflForm.partyBFeatureColumns" placeholder="输入特征列，按回车确认" />
+                      </a-form-item>
+                    </a-card>
+                  </a-col>
+                </a-row>
+              </a-form>
+            </template>
+
+            <a-divider />
+            <a-row>
+              <a-col :span="24" style="text-align: right">
+                <a-space>
+                  <a-button @click="handleCancel">取消</a-button>
+                  <a-button
+                    @click="flMode === 'vertical' ? handleCreateVfl() : handleCreateFl()"
+                    :loading="flMode === 'vertical' ? vflLoading : flLoading"
+                  >
+                    创建任务
+                  </a-button>
+                  <a-button
+                    type="primary"
+                    :disabled="!(flMode === 'vertical' ? vflCreatedTaskId : flCreatedTaskId)"
+                    :loading="executing"
+                    @click="handleExecuteTask(flMode === 'vertical' ? vflCreatedTaskId : flCreatedTaskId, flMode === 'vertical' ? '纵向联邦' : '横向联邦')"
+                  >
+                    执行任务
+                  </a-button>
+                </a-space>
+              </a-col>
+            </a-row>
+          </a-form>
         </a-tab-pane>
+
+
+        <!-- DAG 工作流（已下线） -->
       </a-tabs>
     </a-card>
-
-    <!-- 预览对话框 -->
-    <a-modal v-model:open="previewVisible" title="DAG 执行预览" width="600px" @ok="previewVisible = false">
-      <a-descriptions bordered :column="2">
-        <a-descriptions-item label="节点数量">{{ dagNodes.length }}</a-descriptions-item>
-        <a-descriptions-item label="边数量">{{ dagEdges.length }}</a-descriptions-item>
-      </a-descriptions>
-      <a-divider>执行顺序</a-divider>
-      <a-tag v-for="(node, idx) in executionPlan" :key="node.nodeId" style="margin: 4px">{{ idx + 1 }}. {{ node.label || node.compId }}</a-tag>
-    </a-modal>
-
-    <!-- 保存对话框 -->
-    <a-modal v-model:open="showDagSaveModal" title="保存 DAG" @ok="confirmSaveDag" :confirmLoading="dagSaving">
-      <a-form :model="dagForm" layout="vertical">
-        <a-form-item label="任务名称" required>
-          <a-input v-model:value="dagForm.name" placeholder="请输入任务名称" />
-        </a-form-item>
-        <a-form-item label="参与节点">
-          <a-select mode="tags" v-model:value="dagForm.participants" placeholder="输入参与方ID" />
-        </a-form-item>
-        <a-form-item label="描述">
-          <a-textarea v-model:value="dagForm.description" :rows="3" placeholder="任务描述" />
-        </a-form-item>
-      </a-form>
-    </a-modal>
   </div>
 </template>
 
@@ -675,7 +512,6 @@ onMounted(() => {
 
 const createType = ref('psi')
 const psiLoading = ref(false)
-const mpcLoading = ref(false)
 const flLoading = ref(false)
 const vflLoading = ref(false)
 const pirLoading = ref(false)
@@ -684,7 +520,6 @@ const flMode = ref('horizontal')
 
 // 每个 Tab 当前已创建的任务 ID（点"执行任务"按钮时使用）
 const psiCreatedTaskId = ref('')
-const mpcCreatedTaskId = ref('')
 const flCreatedTaskId = ref('')
 const vflCreatedTaskId = ref('')
 const pirCreatedTaskId = ref('')
@@ -715,11 +550,11 @@ const handleCreatePsi = async () => {
     return
   }
   if (!psiForm.partyANodeId || !psiForm.partyBNodeId) {
-    message.warning('请选择A方和B方节点')
+    message.warning('请选择两个参与方节点')
     return
   }
   if (psiForm.partyANodeId === psiForm.partyBNodeId) {
-    message.warning('A方节点和B方节点不能相同')
+    message.warning('两个参与方节点不能相同')
     return
   }
   psiLoading.value = true
@@ -738,7 +573,7 @@ const handleCreatePsi = async () => {
     const taskId = createRes.data.data?.taskId
     if (taskId) {
       psiCreatedTaskId.value = taskId
-      message.success('PSI任务已创建: ' + taskId)
+      message.success('隐私求交任务已创建: ' + taskId)
     } else {
       message.error('任务创建失败: ' + (createRes.data.msg || '未知错误'))
     }
@@ -749,41 +584,22 @@ const handleCreatePsi = async () => {
   }
 }
 
-// 只创建 MPC 任务
-const handleCreateMpc = async () => {
-  if (!mpcForm.taskName || !mpcForm.algorithm || mpcForm.participants.length === 0) {
-    message.warning('请填写完整信息')
-    return
-  }
-  mpcLoading.value = true
-  try {
-    const response = await axios.post('/api/dos/privacy/mpc/create', {
-      taskName: mpcForm.taskName,
-      algorithm: mpcForm.algorithm,
-      participants: mpcForm.participants
-    })
-    const taskId = response.data.data?.taskId
-    if (taskId) {
-      mpcCreatedTaskId.value = taskId
-      message.success('MPC任务已创建: ' + taskId)
-    } else {
-      message.error('任务创建失败: ' + (response.data.msg || '未知错误'))
-    }
-  } catch (error) {
-    message.error('创建失败: ' + (error.message || '未知错误'))
-  } finally {
-    mpcLoading.value = false
-  }
-}
-
 // 只创建 PIR 任务
 const handleCreatePir = async () => {
+  if (!pirForm.taskName) {
+    message.warning('请填写任务名称')
+    return
+  }
+  if (!pirForm.pirType) {
+    message.warning('请选择 PIR 协议')
+    return
+  }
   if (!pirForm.serverNodeId || !pirForm.clientNodeId) {
     message.warning('请选择服务端和客户端节点')
     return
   }
-  if (!pirForm.inputPath || !pirForm.keyColumn || !pirForm.labelColumns) {
-    message.warning('请填写数据配置信息')
+  if (!pirForm.inputPath || !pirForm.keyColumn) {
+    message.warning('请填写数据路径与键列')
     return
   }
   if (!pirForm.queryValue) {
@@ -819,8 +635,20 @@ const handleCreatePir = async () => {
 
 // 只创建横向联邦任务
 const handleCreateFl = async () => {
-  if (!flForm.taskName || !flForm.labelColumn || flForm.participants.length === 0) {
-    message.warning('请填写完整信息')
+  if (!flForm.taskName || !flForm.labelColumn) {
+    message.warning('请填写任务名称与标签列')
+    return
+  }
+  if (!flForm.partyANodeId || !flForm.partyBNodeId) {
+    message.warning('请选择两个参与方节点')
+    return
+  }
+  if (flForm.partyANodeId === flForm.partyBNodeId) {
+    message.warning('两个参与方节点不能相同')
+    return
+  }
+  if (!flForm.partyADataPath || !flForm.partyBDataPath) {
+    message.warning('请填写两个参与方数据路径')
     return
   }
   flLoading.value = true
@@ -829,7 +657,10 @@ const handleCreateFl = async () => {
       taskName: flForm.taskName,
       labelColumn: flForm.labelColumn,
       featureColumns: flForm.featureColumns,
-      participants: flForm.participants,
+      partyANodeId: flForm.partyANodeId,
+      partyBNodeId: flForm.partyBNodeId,
+      partyADataPath: flForm.partyADataPath,
+      partyBDataPath: flForm.partyBDataPath,
       modelType: flForm.modelType,
       epochs: flForm.epochs,
       batchSize: flForm.batchSize,
@@ -857,19 +688,19 @@ const handleCreateVfl = async () => {
     return
   }
   if (!vflForm.partyANodeId || !vflForm.partyBNodeId) {
-    message.warning('请选择A方和B方节点')
+    message.warning('请选择两个参与方节点')
     return
   }
   if (vflForm.partyANodeId === vflForm.partyBNodeId) {
-    message.warning('A方节点和B方节点不能相同')
+    message.warning('两个参与方节点不能相同')
     return
   }
   if (!vflForm.partyADataPath || !vflForm.partyBDataPath) {
-    message.warning('请填写A方和B方数据路径')
+    message.warning('请填写两个参与方数据路径')
     return
   }
   if (!vflForm.partyAFeatureColumns?.length || !vflForm.partyBFeatureColumns?.length) {
-    message.warning('请填写A方和B方特征列')
+    message.warning('请填写两个参与方特征列')
     return
   }
   vflLoading.value = true
@@ -914,7 +745,7 @@ const componentList = {
     { id: 'read_csv', label: '读取CSV文件' }
   ],
   alignment: [
-    { id: 'psi', label: 'PSI 求交' },
+    { id: 'psi', label: '隐私求交' },
     { id: 'psi_tp', label: '三方PSI' },
     { id: 'unbalance_psi', label: '不平衡PSI' }
   ],
@@ -1195,18 +1026,15 @@ const handleNodeChange = () => {
   onlineNodes.value = [...onlineNodes.value]
 }
 
-const mpcForm = reactive({
-  taskName: '',
-  algorithm: '',
-  participants: []
-})
-
 const flForm = reactive({
   taskName: '',
   modelType: 'LR',
   labelColumn: '',
   featureColumns: [],
-  participants: [],
+  partyANodeId: undefined,
+  partyADataPath: '',
+  partyBNodeId: undefined,
+  partyBDataPath: '',
   epochs: 10,
   batchSize: 32,
   deliveryMode: 'AGGREGATOR_ONLY',
@@ -1241,21 +1069,41 @@ const pirForm = reactive({
 </script>
 
 <style scoped>
-/* 参与方分组卡片样式 */
+/* ===== 表单全局：固定宽度标签 ===== */
+.task-create-form :deep(.ant-form-item-label) {
+  flex: 0 0 110px;
+  text-align: right;
+  padding-right: 12px;
+}
+/* 卡片内表单：缩短到 80px，避免长标签挤占输入框 */
+.task-create-form :deep(.party-card .ant-form-item-label) {
+  flex: 0 0 80px;
+}
+.task-create-form :deep(.ant-form-item) {
+  margin-bottom: 14px;
+}
+/* 去掉默认冒号，避免与长标签视觉冲突 */
+.task-create-form :deep(.ant-form-item .ant-form-item-label > label::after) {
+  display: none;
+}
+/* ===== 参与方分组卡片样式 ===== */
 .party-card {
   height: 100%;
   border-radius: 6px;
   overflow: hidden;
 }
 .party-card :deep(.ant-card-head) {
-  min-height: 44px;
+  min-height: 42px;
   padding: 0 14px;
   border-bottom: 2px solid transparent;
 }
 .party-card :deep(.ant-card-head-title) {
-  padding: 10px 0;
+  padding: 8px 0;
   font-size: 14px;
   font-weight: 600;
+}
+.party-card :deep(.ant-card-body) {
+  padding: 14px 16px;
 }
 .party-card-title {
   display: inline-flex;
@@ -1263,16 +1111,16 @@ const pirForm = reactive({
   gap: 6px;
 }
 .party-icon {
-  font-size: 16px;
+  font-size: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: 4px;
   color: white;
 }
-/* A 方：蓝色 */
+/* 参与方1：蓝色 */
 .party-card-a :deep(.ant-card-head) {
   background: #e6f4ff;
   border-bottom-color: #91caff;
@@ -1280,7 +1128,7 @@ const pirForm = reactive({
 .party-card-a .party-icon {
   background: #1677ff;
 }
-/* B 方：紫色 */
+/* 参与方2：紫色 */
 .party-card-b :deep(.ant-card-head) {
   background: #f9f0ff;
   border-bottom-color: #d3adf7;

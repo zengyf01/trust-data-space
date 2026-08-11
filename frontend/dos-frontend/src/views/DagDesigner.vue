@@ -291,7 +291,7 @@ const componentList = {
     { id: 'read_csv', label: '读取CSV文件' }
   ],
   alignment: [
-    { id: 'psi', label: 'PSI 求交' },
+    { id: 'psi', label: '隐私求交' },
     { id: 'psi_tp', label: '三方PSI' },
     { id: 'unbalance_psi', label: '不平衡PSI' }
   ],

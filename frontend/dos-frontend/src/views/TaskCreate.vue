@@ -8,7 +8,7 @@
             </a-form-item>
             <a-form-item label="任务类型" required>
               <a-select v-model:value="form.type" placeholder="请选择任务类型">
-                <a-select-option value="1">PSI求交</a-select-option>
+                <a-select-option value="1">隐私求交</a-select-option>
                 <a-select-option value="2">MPC安全计算</a-select-option>
                 <a-select-option value="fl">联邦学习</a-select-option>
                 <a-select-option value="4">自定义代码</a-select-option>

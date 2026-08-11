@@ -256,7 +256,7 @@ services:
     networks:
       - tds-net
     healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 8080 || exit 1"]
+      test: ["CMD-SHELL", "nc -z localhost 8083 || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -354,6 +354,7 @@ services:
       - "8265:8265"
     volumes:
       - ray_node_data:/data
+    shm_size: '4gb'
     networks:
       - tds-net
     extra_hosts:
@@ -361,7 +362,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 4G
+          memory: 8G
 
   ray-node-2:
     build:
@@ -385,6 +386,7 @@ services:
       - "8266:8265"
     volumes:
       - ray_node_2_data:/data
+    shm_size: '4gb'
     networks:
       - tds-net
     extra_hosts:
@@ -392,7 +394,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 4G
+          memory: 8G
 
   # ============================================================
   # API 网关 (端口 8090)
