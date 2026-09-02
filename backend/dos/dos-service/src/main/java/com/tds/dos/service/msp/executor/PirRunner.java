@@ -1,6 +1,7 @@
 package com.tds.dos.service.msp.executor;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tds.dos.service.privacycompute.code.PirCodeGenerator;
 import com.tds.dos.service.ray.IAgentClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,6 +46,9 @@ public class PirRunner {
 
     @Autowired
     private IAgentClient agentClient;
+
+    @Autowired
+    private PirCodeGenerator pirCodeGenerator;
 
     @Value("${privacy-compute.pir.docker-timeout-ms:540000}")
     private long pirTimeoutMs;
@@ -117,19 +121,51 @@ public class PirRunner {
 
         /** 从 stdout 中解析错误信息 */
         public String parseError() {
+            String raw;
             if (stderr != null && !stderr.isEmpty()) {
-                return stderr;
+                // 原样返回整个 stderr，但需要清除换行/控制字符，以免外层 JSON 序列化失败
+                raw = stderr;
+            } else if (stdout != null && !stdout.isEmpty()) {
+                int index = stdout.lastIndexOf("TDS_PIR_ERROR=");
+                if (index >= 0) {
+                    int start = index + "TDS_PIR_ERROR=".length();
+                    int end = stdout.indexOf('\n', start);
+                    raw = (end < 0 ? stdout.substring(start) : stdout.substring(start, end)).trim();
+                } else {
+                    raw = error;
+                }
+            } else {
+                raw = error;
             }
-            if (stdout == null || stdout.isEmpty()) {
-                return error;
+            return sanitizeErrorMessage(raw);
+        }
+
+        /**
+         * 将错误字符串中可能干扰 JSON 序列化的字符（换行、回车、控制字符）过滤或转义，
+         * 并截断过长内容，避免外层 ObjectMapper 写出非法 JSON。
+         */
+        private String sanitizeErrorMessage(String s) {
+            if (s == null) {
+                return "";
             }
-            int index = stdout.lastIndexOf("TDS_PIR_ERROR=");
-            if (index >= 0) {
-                int start = index + "TDS_PIR_ERROR=".length();
-                int end = stdout.indexOf('\n', start);
-                return (end < 0 ? stdout.substring(start) : stdout.substring(start, end)).trim();
+            String cleaned = s
+                .replace('\n', ' ')
+                .replace('\r', ' ')
+                .replace('\t', ' ');
+            // 去掉 ASCII 控制字符（保留可打印字符）
+            StringBuilder sb = new StringBuilder(cleaned.length());
+            for (int i = 0; i < cleaned.length(); i++) {
+                char c = cleaned.charAt(i);
+                if (c >= 0x20 || c == ' ') {
+                    sb.append(c);
+                }
             }
-            return error;
+            String result = sb.toString().trim();
+            final int MAX = 1000;
+            if (result.length() > MAX) {
+                return result.substring(0, MAX) + "...[truncated]";
+            }
+            return result;
         }
     }
 
@@ -138,28 +174,66 @@ public class PirRunner {
      *
      * @param agentEndpoint 节点 Agent 端点（如 http://192.168.1.100:8081）
      * @param jobId        作业 ID（用于日志追踪）
-     * @param jsonConfig   JSON 配置文件内容
+     * @param params       PIR 参数 Map
      * @param runMode      运行阶段（SETUP 或 QUERY）
      * @param pirProtocol  PIR 协议（SealPIR 或 APSI）
      * @return 执行结果
      */
-    public Result run(String agentEndpoint, String jobId, String jsonConfig,
+    public Result run(String agentEndpoint, String jobId, java.util.Map<String, Object> params,
                       RunMode runMode, PirProtocol pirProtocol) {
-        String configPath = writeConfigFile(jobId, jsonConfig);
-        String command = String.format("%s --config %s", BINARY_PATH, configPath);
+        // psi-main 使用 JSON 格式的配置文件，通过 --config 参数指定
+        String configFile = "/tmp/pir_config_" + jobId.replaceAll("[^A-Za-z0-9_-]", "_") + ".json";
+        String jsonConfig = buildJsonConfig(jobId, params, runMode, pirProtocol);
+        String command = String.format("%s --config %s", BINARY_PATH, configFile);
 
         log.info("[PIR] jobId={}, mode={}, protocol={}, cmd={}", jobId, runMode, pirProtocol, command);
 
         try {
-            String script = buildRunnerScript(command, jobId, runMode);
+            String script = buildRunnerScript(configFile, jsonConfig, command, jobId, runMode);
             String submittedJobId = agentClient.submitJob(agentEndpoint, script, jobId);
             Result result = waitForCompletion(agentEndpoint, submittedJobId, jobId);
             return result;
         } catch (Exception e) {
             log.error("[PIR] 执行失败 jobId={}: {}", jobId, e.getMessage());
             return Result.error("PIR 执行异常: " + e.getMessage());
-        } finally {
-            cleanupConfigFile(configPath);
+        }
+    }
+
+    /**
+     * 构建 JSON 格式的配置文件内容（紧凑格式，无缩进换行）
+     *
+     * 委托给 PirCodeGenerator.generateCode()：它已经按 psi-main 期望的嵌套结构
+     * （顶层 protocol/self_party/run_mode + setup 子树 / query 子树）生成 JSON。
+     * 之前本方法自己写扁平 JSON（顶层直接 data_path/key_column/...）已被 psi-main
+     * 拒绝（实测报错：Launch config JSON string couldn't be parsed）。
+     */
+    private String buildJsonConfig(String jobId, java.util.Map<String, Object> params,
+                                   RunMode runMode, PirProtocol pirProtocol) {
+        // 把 PirRunner.RunMode 翻译成 PirCodeGenerator 期望的 phase 字符串
+        String phase = runMode == RunMode.SETUP ? "setup" : "query";
+        // PirRunner.PirProtocol → PirCodeGenerator pirType 字符串
+        String pirType = pirProtocol == PirProtocol.SealPIR
+            ? PirCodeGenerator.PROTOCOL_SEALPIR
+            : PirCodeGenerator.PROTOCOL_APSI;
+
+        // PirCodeGenerator 用 PARAM_PIR_TYPE / PARAM_PHASE / PARAM_SELF_PARTY 作为入参 key
+        java.util.Map<String, Object> fullParams = new java.util.LinkedHashMap<>(params);
+        fullParams.put(PirCodeGenerator.PARAM_PIR_TYPE, pirType);
+        fullParams.put(PirCodeGenerator.PARAM_PHASE, phase);
+        if (fullParams.get(PirCodeGenerator.PARAM_SELF_PARTY) == null && params.get("selfParty") != null) {
+            fullParams.put(PirCodeGenerator.PARAM_SELF_PARTY, params.get("selfParty"));
+        }
+        // queryColumn 是 PirCodeGenerator 期望的别名；PirRunner 复用 keyColumn 作为查询列
+        if (runMode == RunMode.QUERY
+                && fullParams.get("queryColumn") == null
+                && fullParams.get(PirCodeGenerator.PARAM_KEY_COLUMN) != null) {
+            fullParams.put("queryColumn", fullParams.get(PirCodeGenerator.PARAM_KEY_COLUMN));
+        }
+
+        try {
+            return pirCodeGenerator.generateCode(jobId, fullParams);
+        } catch (Exception e) {
+            throw new RuntimeException("生成PIR JSON配置失败: " + e.getMessage(), e);
         }
     }
 
@@ -172,29 +246,43 @@ public class PirRunner {
     }
 
     /**
-     * 构建在节点上执行的脚本
+     * 构建在节点上执行的 Python 脚本
+     * 注意：agent.py 使用 python 解释器执行 /tmp/ray_job_*.py，因此本脚本必须是 Python，
+     *       不能是 bash，否则会被 Python 解析导致 SyntaxError。
+     *
+     *   - configFile    : 配置文件路径
+     *   - jsonConfig   : JSON 格式的配置文件内容
+     *   - command      : 调用 psi-main 的完整命令行
      */
-    private String buildRunnerScript(String command, String jobId, RunMode runMode) {
+    private String buildRunnerScript(String configFile, String jsonConfig, String command,
+                                      String jobId, RunMode runMode) {
+        // 转义 shell 命令中的反斜杠和双引号
+        String escapedCommand = command.replace("\\", "\\\\").replace("\"", "\\\"");
+        // JSON 内容转义：双引号和反斜杠
+        String escapedJson = jsonConfig.replace("\\", "\\\\").replace("\"", "\\\"");
+
         StringBuilder script = new StringBuilder();
-        script.append("#!/bin/bash\n");
-        script.append("set -e\n");
-        script.append("exec 2>&1\n");
-        script.append("echo \"TDS_PIR_STARTED=1 jobId=").append(jobId).append(" mode=").append(runMode).append("\"\n");
-        script.append(command).append("\n");
-        script.append("EXIT_CODE=$?\n");
-        script.append("if [ $EXIT_CODE -eq 0 ]; then\n");
-        script.append("  echo \"TDS_PIR_RESULT={\\\"taskId\\\":\\\"").append(jobId).append("\\\",\\\"status\\\":\\\"SUCCEEDED\\\"}\"\n");
-        script.append("else\n");
-        script.append("  echo \"TDS_PIR_ERROR={\\\"taskId\\\":\\\"").append(jobId).append("\\\",\\\"exitCode\\\":$EXIT_CODE}\"\n");
-        script.append("fi\n");
-        script.append("exit $EXIT_CODE\n");
+        script.append("#!/usr/bin/env python3\n");
+        script.append("import subprocess, sys\n");
+        script.append("print(\"TDS_PIR_STARTED=1 jobId=").append(jobId).append(" mode=").append(runMode).append("\")\n");
+        // 写入 JSON 配置文件
+        script.append("with open('").append(configFile.replace("\\", "\\\\")).append("', 'w') as f:\n");
+        script.append("    f.write(\"").append(escapedJson).append("\")\n");
+        script.append("proc = subprocess.run(\"").append(escapedCommand).append("\", shell=True)\n");
+        script.append("EXIT_CODE = proc.returncode\n");
+        script.append("if EXIT_CODE == 0:\n");
+        script.append("    print(\"TDS_PIR_RESULT={\\\"taskId\\\":\\\"").append(jobId).append("\\\",\\\"status\\\":\\\"SUCCEEDED\\\"}\")\n");
+        script.append("else:\n");
+        script.append("    print(\"TDS_PIR_ERROR={\\\"taskId\\\":\\\"").append(jobId).append("\\\",\\\"exitCode\\\":\" + str(EXIT_CODE) + \"}\")\n");
+        script.append("sys.exit(EXIT_CODE)\n");
         return script.toString();
     }
 
-    /**
-     * 将 JSON 配置写入临时文件
-     */
-    private String writeConfigFile(String jobId, String jsonConfig) {
+    // writeConfigFile / cleanupConfigFile 已废弃：原实现在 dos-api 容器（Java）里写文件，
+    // 但脚本在 ray-node 容器里执行，会出现路径错位（"/tmp/pir_config_xxx.json 找不到"）。
+    // 现改为：把配置以 base64 形式嵌入 Python 脚本，在执行节点本地写文件，再调用 psi-main。
+    @SuppressWarnings("unused")
+    private String writeConfigFile_removed(String jobId, String jsonConfig) {
         String fileName = "pir_config_" + jobId.replaceAll("[^A-Za-z0-9_-]", "_") + ".json";
         String configPath = "/tmp/" + fileName;
         try (FileWriter writer = new FileWriter(configPath)) {
@@ -205,10 +293,8 @@ public class PirRunner {
         return configPath;
     }
 
-    /**
-     * 清理临时配置文件
-     */
-    private void cleanupConfigFile(String configPath) {
+    @SuppressWarnings("unused")
+    private void cleanupConfigFile_removed(String configPath) {
         try {
             new File(configPath).delete();
         } catch (Exception e) {

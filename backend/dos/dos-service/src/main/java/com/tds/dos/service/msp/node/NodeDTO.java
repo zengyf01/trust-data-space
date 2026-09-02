@@ -14,6 +14,7 @@ public class NodeDTO {
     private String endpoint;
     private String externalEndpoint;
     private String rayEndpoint;
+    private Integer rayPort;
     private List<String> capabilities;
     private List<String> tags;
 
@@ -31,6 +32,8 @@ public class NodeDTO {
     public void setExternalEndpoint(String externalEndpoint) { this.externalEndpoint = externalEndpoint; }
     public String getRayEndpoint() { return rayEndpoint; }
     public void setRayEndpoint(String rayEndpoint) { this.rayEndpoint = rayEndpoint; }
+    public Integer getRayPort() { return rayPort; }
+    public void setRayPort(Integer rayPort) { this.rayPort = rayPort; }
     public List<String> getCapabilities() { return capabilities; }
     public void setCapabilities(List<String> capabilities) { this.capabilities = capabilities; }
     public List<String> getTags() { return tags; }

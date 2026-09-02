@@ -71,15 +71,19 @@ const rules = {
 const handleLogin = async () => {
   loading.value = true
   try {
-    const res = await axios.post('/api/tds/organization/uc/login?username=' + formData.username
-      + '&password=' + formData.password + '&appId=DOS')
+    // 走 dos-api 业务层登录，由 AuthServiceImpl 内部决定调 TDS 用户中心或本地 tb_user 表
+    const res = await axios.post('/api/dos/auth/login', {
+      username: formData.username,
+      password: formData.password
+    })
     if (res.data.code === 200) {
+      const data = res.data.data || {}
       // 保存登录信息到 localStorage
-      localStorage.setItem('dos_token', res.data.data.token)
+      localStorage.setItem('dos_token', data.token)
       localStorage.setItem('dos_user', JSON.stringify({
-        userId: res.data.data.userId,
-        username: res.data.data.username,
-        realName: res.data.data.realName
+        userId: data.userId,
+        username: data.userName || data.username,
+        realName: data.realName || data.userName || data.username
       }))
 
       message.success('登录成功')

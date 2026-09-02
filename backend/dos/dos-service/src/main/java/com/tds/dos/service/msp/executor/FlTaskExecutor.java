@@ -18,9 +18,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -63,7 +65,21 @@ public class FlTaskExecutor extends AbstractTaskExecutor {
 
     private static final String STATUS_SUCCEEDED = "SUCCEEDED";
     private static final String STATUS_FAILED = "FAILED";
+    private static final String STATUS_STOPPED = "STOPPED";
     private static final String STATUS_TIMEOUT = "TIMEOUT";
+    private static final String STATUS_UNREACHABLE = "UNREACHABLE";
+
+    /** 连续查询失败超过该次数判定为基础设施故障 */
+    private static final int MAX_CONSECUTIVE_POLL_FAILURES = 5;
+
+    /** 任务执行期间写入 f_execution_log 的运行态标记前缀。cancel() 据此定位两方作业。 */
+    private static final String FL_RUNNING_STATE_PREFIX = "__FL_RUNNING__=";
+
+    /**
+     * 同一对节点同时只允许一个 FL 任务：端口按 taskId 派生仍可能碰撞，
+     * 且 releaseCluster 会停掉 worker，并发任务会互相打断。
+     */
+    private static final Set<String> RUNNING_NODE_PAIRS = ConcurrentHashMap.newKeySet();
 
     /** 外部 cancel 触发的取消标志 */
     private static final ConcurrentMap<String, Boolean> CANCEL_FLAGS = new ConcurrentHashMap<>();
@@ -87,16 +103,27 @@ public class FlTaskExecutor extends AbstractTaskExecutor {
         TbNode nodeA = requireNode(partyANodeId);
         TbNode nodeB = requireNode(partyBNodeId);
 
+        if (partyANodeId.equals(partyBNodeId)) {
+            throw new RuntimeException("FL 两方不能是同一个节点: " + partyANodeId);
+        }
+
+        String pairKey = nodePairKey(partyANodeId, partyBNodeId);
+        if (!RUNNING_NODE_PAIRS.add(pairKey)) {
+            throw new RuntimeException("节点对 " + pairKey + " 上已有 FL 任务在执行，请等待其完成后重试");
+        }
+
         String clusterId = null;
-        String jobIdA = null;
-        String jobIdB = null;
+        PartyJob aliceJob = null;
+        PartyJob bobJob = null;
 
         try {
             // 创建 Ray 集群
             log.info("【阶段1】创建Ray集群, partyA={}, partyB={}", partyANodeId, partyBNodeId);
+            logStage(taskId, "cluster", "正在创建 Ray 集群: partyA=" + partyANodeId + ", partyB=" + partyBNodeId);
             clusterId = rayClusterService.createCluster("fl-" + taskId, List.of(partyANodeId, partyBNodeId));
             String rayHeadUrl = rayClusterService.getHeadAddress(clusterId);
             log.info("【阶段1】Ray集群已创建, clusterId={}, headUrl={}", clusterId, rayHeadUrl);
+            logStage(taskId, "cluster", "Ray 集群已创建，clusterId=" + clusterId + ", headUrl=" + rayHeadUrl);
 
             // 获取节点 IP
             String nodeAIp = resolveNodeIp(nodeA);
@@ -104,6 +131,8 @@ public class FlTaskExecutor extends AbstractTaskExecutor {
             int crossSiloPort = derivePort(taskId, CROSS_SILO_PORT_BASE);
             int spuPort = derivePort(taskId, SPU_PORT_BASE);
             log.info("【阶段2】节点地址: partyA={}, partyB={}, 端口={}", nodeAIp, nodeBIp, crossSiloPort);
+            logStage(taskId, "code", "节点地址解析完成: partyA=" + nodeAIp + ", partyB=" + nodeBIp
+                + ", 跨域端口=" + crossSiloPort + ", SPU端口=" + spuPort);
 
             // 生成代码
             ICodeGenerator codeGenerator = codeGeneratorFactory.getGenerator("FL");
@@ -113,44 +142,46 @@ public class FlTaskExecutor extends AbstractTaskExecutor {
             String bobCode = generateFor(codeGenerator, taskId, baseParams, FlCodeGenerator.PARTY_BOB);
             saveAuditCode(taskId, aliceCode);
             log.info("【阶段3】双方脚本已生成, alice={} 字符, bob={} 字符", aliceCode.length(), bobCode.length());
+            logStage(taskId, "code", "双方脚本已生成: alice=" + aliceCode.length() + " 字符, bob=" + bobCode.length() + " 字符");
 
-            // 提交作业
-            jobIdA = agentClient.submitJob(nodeA.getfEndpoint(), aliceCode, taskId + "-alice");
-            jobIdB = agentClient.submitJob(nodeB.getfEndpoint(), bobCode, taskId + "-bob");
-            log.info("【阶段4】双方作业已提交, aliceJobId={}, bobJobId={}", jobIdA, jobIdB);
+            // 连续提交，不 sleep：sf.init 的 enable_waiting_for_other_parties_ready 默认为 True
+            bobJob = submitTo(nodeB, FlCodeGenerator.PARTY_BOB, bobCode, taskId);
+            try {
+                aliceJob = submitTo(nodeA, FlCodeGenerator.PARTY_ALICE, aliceCode, taskId);
+            } catch (Exception e) {
+                log.error("【阶段4】alice 提交失败，停止已提交的 bob 作业");
+                logStage(taskId, "submit", "error", "alice 提交失败，已停止 bob 作业: " + e.getMessage());
+                stopQuietly(bobJob);
+                throw e;
+            }
+            log.info("【阶段4】双方作业已提交, aliceJobId={}, bobJobId={}", aliceJob.jobId, bobJob.jobId);
+            logStage(taskId, "submit", "双方作业已提交: aliceJobId=" + aliceJob.jobId + ", bobJobId=" + bobJob.jobId);
+
+            // 持久化运行态到 f_execution_log，cancel() 与服务重启后能定位两方作业并停掉
+            persistRunningState(taskId, aliceJob, bobJob, clusterId);
 
             // 轮询等待
-            IAgentClient.TaskStatus statusA = waitForJob(taskId, nodeA.getfEndpoint(), jobIdA, "alice");
-            IAgentClient.TaskStatus statusB = waitForJob(taskId, nodeB.getfEndpoint(), jobIdB, "bob");
+            logStage(taskId, "execute", "进入轮询等待阶段");
+            waitForBothParties(taskId, aliceJob, bobJob);
 
             // 构建结果
-            return buildResult(taskId, rayHeadUrl, clusterId, jobIdA, jobIdB, statusA, statusB);
+            String result = buildResult(taskId, rayHeadUrl, clusterId, aliceJob, bobJob);
+            try {
+                Map<String, Object> resultMap = objectMapper.readValue(result, Map.class);
+                logStage(taskId, "execute", "FL 训练完成，结果已生成");
+            } catch (Exception parseEx) {
+                logStage(taskId, "execute", "FL 训练完成");
+            }
+            return result;
 
         } finally {
-            if (jobIdA != null) {
-                try {
-                    agentClient.stopJob(nodeA.getfEndpoint(), jobIdA);
-                } catch (Exception e) {
-                    log.warn("停止alice作业失败: {}", e.getMessage());
-                }
-            }
-            if (jobIdB != null) {
-                try {
-                    agentClient.stopJob(nodeB.getfEndpoint(), jobIdB);
-                } catch (Exception e) {
-                    log.warn("停止bob作业失败: {}", e.getMessage());
-                }
-            }
-            if (clusterId != null) {
-                try {
-                    rayClusterService.releaseCluster(clusterId);
-                    log.info("Ray集群已释放, clusterId={}", clusterId);
-                } catch (Exception e) {
-                    log.warn("释放Ray集群失败: {}", e.getMessage());
-                }
-            }
+            stopQuietly(aliceJob);
+            stopQuietly(bobJob);
+            releaseClusterQuietly(clusterId);
+            RUNNING_NODE_PAIRS.remove(pairKey);
             CANCEL_FLAGS.remove(taskId);
             log.info("== FL任务执行结束 taskId={}", taskId);
+            logStage(taskId, "download", "已释放 Ray 集群 (" + clusterId + ") 和双方作业资源");
         }
     }
 
@@ -173,79 +204,130 @@ public class FlTaskExecutor extends AbstractTaskExecutor {
         return codeParams;
     }
 
-    private IAgentClient.TaskStatus waitForJob(String taskId, String agentEndpoint, String jobId, String partyName) {
+    /**
+     * 双方轮询。成功条件严格为双方都 SUCCEEDED；任一方失败立即停止另一方，不再空等。
+     */
+    private void waitForBothParties(String taskId, PartyJob aliceJob, PartyJob bobJob) {
         long deadline = System.currentTimeMillis() + flTimeoutMs;
-        int consecutiveFailures = 0;
+        List<PartyJob> jobs = Arrays.asList(aliceJob, bobJob);
+        int round = 0;
 
         while (System.currentTimeMillis() < deadline) {
-            if (Boolean.TRUE.equals(CANCEL_FLAGS.get(taskId))) {
-                throw new RuntimeException("FL任务已取消");
+            round++;
+            for (PartyJob job : jobs) {
+                if (job.isTerminal()) {
+                    continue;
+                }
+                try {
+                    IAgentClient.TaskStatus status = agentClient.getTaskStatus(job.agentEndpoint, job.jobId);
+                    if (status == null) {
+                        job.recordPollFailure();
+                    } else {
+                        job.update(status);
+                    }
+                } catch (Exception e) {
+                    log.warn("[FL轮询] 查询 {} 作业状态异常: {}", job.party, e.getMessage());
+                    job.recordPollFailure();
+                }
+                if (job.consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+                    log.error("[FL轮询] {} 节点连续 {} 次查询失败，判定为基础设施故障",
+                        job.party, job.consecutivePollFailures);
+                    job.markUnreachable();
+                }
             }
 
-            try {
-                IAgentClient.TaskStatus status = agentClient.getTaskStatus(agentEndpoint, jobId);
-                if (status != null) {
-                    consecutiveFailures = 0;
-                    log.info("[FL {}] jobId={}, status={}", partyName, jobId, status.getStatus());
+            log.info("[FL轮询] #{} alice={}, bob={}", round, aliceJob.status, bobJob.status);
 
-                    if (STATUS_SUCCEEDED.equals(status.getStatus())) {
-                        return status;
-                    } else if (STATUS_FAILED.equals(status.getStatus())) {
-                        throw new RuntimeException("FL " + partyName + "失败: " + status.getError());
-                    }
-                }
-            } catch (Exception e) {
-                consecutiveFailures++;
-                log.warn("[FL {}] 查询状态异常: {}", partyName, e.getMessage());
-                if (consecutiveFailures >= 5) {
-                    throw new RuntimeException("FL " + partyName + "执行失败: 连续查询失败 " + consecutiveFailures + " 次");
-                }
+            if (Boolean.TRUE.equals(CANCEL_FLAGS.get(taskId))) {
+                log.warn("[FL轮询] 检测到外部 cancel 标志，退出等待并停止双方作业");
+                stopQuietly(aliceJob);
+                stopQuietly(bobJob);
+                return;
+            }
+
+            if (aliceJob.isTerminal() && bobJob.isTerminal()) {
+                return;
+            }
+            // 一方失败，立即停另一方
+            PartyJob failed = aliceJob.isFailed() ? aliceJob : (bobJob.isFailed() ? bobJob : null);
+            if (failed != null) {
+                PartyJob counterpart = failed == aliceJob ? bobJob : aliceJob;
+                log.error("[FL轮询] {} 作业失败({})，立即停止 {} 作业", failed.party, failed.status, counterpart.party);
+                stopQuietly(counterpart);
+                return;
             }
 
             try {
                 Thread.sleep(pollIntervalMs);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new RuntimeException("FL等待被中断");
+                return;
             }
         }
 
-        throw new RuntimeException("FL任务执行超时");
+        for (PartyJob job : jobs) {
+            if (!job.isTerminal()) {
+                log.warn("[FL轮询] {} 作业等待超时({}ms)", job.party, flTimeoutMs);
+                job.markTimeout();
+                stopQuietly(job);
+            }
+        }
+    }
+
+    private PartyJob submitTo(TbNode node, String party, String code, String taskId) {
+        String jobId = agentClient.submitJob(node.getfEndpoint(), code, taskId + "-" + party);
+        return new PartyJob(party, node.getfNodeId(), node.getfEndpoint(), jobId);
     }
 
     private String buildResult(String taskId, String rayHeadUrl, String clusterId,
-                            String jobIdA, String jobIdB,
-                            IAgentClient.TaskStatus statusA, IAgentClient.TaskStatus statusB) throws Exception {
+                               PartyJob aliceJob, PartyJob bobJob) throws Exception {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("task_id", taskId);
         result.put("ray_head_url", rayHeadUrl);
         result.put("ray_cluster_id", clusterId);
 
-        // 包含 jobs 信息供下载使用
         Map<String, Object> jobs = new LinkedHashMap<>();
-        Map<String, Object> aliceInfo = new LinkedHashMap<>();
-        aliceInfo.put("job_id", jobIdA);
-        aliceInfo.put("status", statusA.getStatus());
-        jobs.put("alice", aliceInfo);
-        Map<String, Object> bobInfo = new LinkedHashMap<>();
-        bobInfo.put("job_id", jobIdB);
-        bobInfo.put("status", statusB.getStatus());
-        jobs.put("bob", bobInfo);
+        jobs.put(FlCodeGenerator.PARTY_ALICE, aliceJob.toMap());
+        jobs.put(FlCodeGenerator.PARTY_BOB, bobJob.toMap());
         result.put("jobs", jobs);
 
-        if (!STATUS_SUCCEEDED.equals(statusA.getStatus()) || !STATUS_SUCCEEDED.equals(statusB.getStatus())) {
+        if (!aliceJob.isSucceeded() || !bobJob.isSucceeded()) {
+            if (Boolean.TRUE.equals(CANCEL_FLAGS.get(taskId))) {
+                PartyJob stopped = aliceJob.isSucceeded() ? bobJob : aliceJob;
+                result.put("status", "cancelled");
+                result.put("failed_party", stopped.party);
+                result.put("message", "FL任务已取消（" + stopped.party + " 状态=" + stopped.status + "）");
+                log.warn("FL任务已取消, taskId={}, 停止方={}, 状态={}", taskId, stopped.party, stopped.status);
+                return objectMapper.writeValueAsString(result);
+            }
+            PartyJob failed = aliceJob.isSucceeded() ? bobJob : aliceJob;
             result.put("status", "error");
-            result.put("message", "FL任务执行失败");
+            result.put("failed_party", failed.party);
+            result.put("message", "FL任务执行失败: " + failed.party + " 状态=" + failed.status
+                + (failed.error != null ? ", " + tail(failed.error, 1000) : ""));
+            log.error("FL任务失败, taskId={}, 失败方={}, 状态={}", taskId, failed.party, failed.status);
             return objectMapper.writeValueAsString(result);
         }
 
-        // 解析结果摘要
-        Map<String, Object> summaryA = parseSummary(statusA.getResult());
-        Map<String, Object> summaryB = parseSummary(statusB.getResult());
+        // 双方 SUCCEEDED 时要求 stdout 末尾必须打印 TDS_FL_RESULT= 摘要，否则视为失败
+        Map<String, Object> aliceSummary = parseSummary(aliceJob.result);
+        Map<String, Object> bobSummary = parseSummary(bobJob.result);
+        if (aliceSummary == null || bobSummary == null) {
+            result.put("status", "error");
+            result.put("message", "FL任务执行失败: 双方进程退出码为0但未解析到结果摘要("
+                + FlCodeGenerator.RESULT_PREFIX + ")");
+            log.error("FL任务缺少结果摘要, taskId={}, alice摘要={}, bob摘要={}",
+                taskId, aliceSummary != null, bobSummary != null);
+            return objectMapper.writeValueAsString(result);
+        }
+
+        // 显式写终态 f_status（成功路径），避免依赖 TaskServiceImpl 在异步解析 result JSON 之后再回写状态
+        markTaskStatus(taskId, TaskStatus.COMPLETED.getCode());
 
         result.put("status", "ok");
-        result.put("party_alice", summaryA != null ? summaryA : new LinkedHashMap<>());
-        result.put("party_bob", summaryB != null ? summaryB : new LinkedHashMap<>());
+        result.put("deliveryMode", aliceSummary.get("deliveryMode"));
+        result.put("party_alice", aliceSummary);
+        result.put("party_bob", bobSummary);
         result.put("message", "FL任务执行成功");
 
         log.info("FL任务执行成功, taskId={}", taskId);
@@ -321,6 +403,210 @@ public class FlTaskExecutor extends AbstractTaskExecutor {
         }
     }
 
+    /**
+     * 显式写终态 f_status。失败/成功路径上调用，避免依赖 TaskServiceImpl
+     * 在异步解析 result JSON 之后再回写状态（期间 f_status 会长时间停留在 RUNNING）。
+     * 重复写入（与 TaskServiceImpl 兜底逻辑撞车）由 "状态一致则跳过" 短路。
+     */
+    private void markTaskStatus(String taskId, int statusCode) {
+        try {
+            TbTask t = taskMapper.selectById(taskId);
+            if (t != null && !Integer.valueOf(statusCode).equals(t.getfStatus())) {
+                t.setfStatus(statusCode);
+                t.setfUpdateTime(LocalDateTime.now());
+                taskMapper.updateById(t);
+                log.info("FL任务 {} 状态已更新为 {}", taskId, statusCode);
+            }
+        } catch (Exception ex) {
+            log.warn("更新 FL 任务 {} 状态为 {} 失败: {}", taskId, statusCode, ex.getMessage());
+        }
+    }
+
+    private void stopQuietly(PartyJob job) {
+        if (job == null || job.isTerminal()) {
+            return;
+        }
+        try {
+            agentClient.stopJob(job.agentEndpoint, job.jobId);
+            job.markStopped();
+        } catch (Exception e) {
+            log.warn("停止 {} 作业失败: {}", job.party, e.getMessage());
+        }
+    }
+
+    private void releaseClusterQuietly(String clusterId) {
+        if (clusterId == null) {
+            return;
+        }
+        try {
+            rayClusterService.releaseCluster(clusterId);
+            log.info("Ray集群已释放, clusterId={}", clusterId);
+        } catch (Exception e) {
+            log.warn("释放Ray集群失败, clusterId={}: {}", clusterId, e.getMessage());
+        }
+    }
+
+    private String nodePairKey(String a, String b) {
+        return a.compareTo(b) <= 0 ? a + "|" + b : b + "|" + a;
+    }
+
+    private String tail(String text, int maxLength) {
+        if (text == null || text.length() <= maxLength) {
+            return text;
+        }
+        return text.substring(text.length() - maxLength);
+    }
+
+    private void persistRunningState(String taskId, PartyJob aliceJob, PartyJob bobJob, String clusterId) {
+        try {
+            Map<String, Object> state = new LinkedHashMap<>();
+            state.put("alice", partyToMap(aliceJob));
+            state.put("bob", partyToMap(bobJob));
+            state.put("clusterId", clusterId);
+            String marker = FL_RUNNING_STATE_PREFIX + objectMapper.writeValueAsString(state);
+            TbTask task = taskMapper.selectById(taskId);
+            if (task != null) {
+                String existing = task.getfExecutionLog();
+                String updated = existing == null || existing.isEmpty() ? marker : existing + "\n" + marker;
+                task.setfExecutionLog(updated);
+                task.setfUpdateTime(LocalDateTime.now());
+                taskMapper.updateById(task);
+            }
+        } catch (Exception e) {
+            log.warn("持久化 FL 运行态失败（cancel 能力会受影响）: {}", e.getMessage());
+        }
+    }
+
+    private Map<String, Object> partyToMap(PartyJob job) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("party", job.party);
+        m.put("nodeId", job.nodeId);
+        m.put("agentEndpoint", job.agentEndpoint);
+        m.put("jobId", job.jobId);
+        return m;
+    }
+
+    private FlRunningState parseRunningState(String executionLog) {
+        if (executionLog == null || executionLog.isEmpty()) {
+            return null;
+        }
+        int idx = executionLog.lastIndexOf(FL_RUNNING_STATE_PREFIX);
+        if (idx < 0) {
+            return null;
+        }
+        int start = idx + FL_RUNNING_STATE_PREFIX.length();
+        int end = executionLog.indexOf('\n', start);
+        String json = end < 0 ? executionLog.substring(start) : executionLog.substring(start, end);
+        try {
+            Map<String, Object> m = objectMapper.readValue(json, Map.class);
+            FlRunningState state = new FlRunningState();
+            state.clusterId = (String) m.get("clusterId");
+            state.alice = parseParty((Map<String, Object>) m.get("alice"));
+            state.bob = parseParty((Map<String, Object>) m.get("bob"));
+            return state;
+        } catch (Exception e) {
+            log.warn("解析 FL 运行态失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private FlRunningState.Party parseParty(Map<String, Object> m) {
+        if (m == null) {
+            return null;
+        }
+        FlRunningState.Party p = new FlRunningState.Party();
+        p.party = (String) m.get("party");
+        p.nodeId = (String) m.get("nodeId");
+        p.jobId = (String) m.get("jobId");
+        p.agentEndpoint = (String) m.get("agentEndpoint");
+        return p;
+    }
+
+    /**
+     * 一方作业的执行上下文
+     */
+    private static class PartyJob {
+        private final String party;
+        private final String nodeId;
+        private final String agentEndpoint;
+        private final String jobId;
+        private String status = "SUBMITTED";
+        private String result;
+        private String error;
+        private int consecutivePollFailures;
+
+        PartyJob(String party, String nodeId, String agentEndpoint, String jobId) {
+            this.party = party;
+            this.nodeId = nodeId;
+            this.agentEndpoint = agentEndpoint;
+            this.jobId = jobId;
+        }
+
+        void update(IAgentClient.TaskStatus taskStatus) {
+            this.consecutivePollFailures = 0;
+            this.status = taskStatus.getStatus();
+            this.result = taskStatus.getResult();
+            this.error = taskStatus.getError();
+        }
+
+        void recordPollFailure() {
+            this.consecutivePollFailures++;
+        }
+
+        void markUnreachable() {
+            this.status = STATUS_UNREACHABLE;
+            this.error = "连续查询作业状态失败，节点 Agent 不可达";
+        }
+
+        void markTimeout() {
+            this.status = STATUS_TIMEOUT;
+        }
+
+        void markStopped() {
+            this.status = STATUS_STOPPED;
+        }
+
+        boolean isSucceeded() {
+            return STATUS_SUCCEEDED.equals(status);
+        }
+
+        boolean isFailed() {
+            return STATUS_FAILED.equals(status) || STATUS_STOPPED.equals(status)
+                || STATUS_UNREACHABLE.equals(status);
+        }
+
+        boolean isTerminal() {
+            return isSucceeded() || isFailed() || STATUS_TIMEOUT.equals(status);
+        }
+
+        Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("node_id", nodeId);
+            map.put("job_id", jobId);
+            map.put("status", status);
+            if (error != null && !error.isEmpty()) {
+                map.put("error", error.length() > 1000 ? error.substring(error.length() - 1000) : error);
+            }
+            return map;
+        }
+    }
+
+    /**
+     * 任务运行态（由 doExecute 写入 f_execution_log，cancel 时读取）。
+     */
+    private static class FlRunningState {
+        Party alice;
+        Party bob;
+        String clusterId;
+
+        static class Party {
+            String party;
+            String nodeId;
+            String jobId;
+            String agentEndpoint;
+        }
+    }
+
     @Override
     public TaskType getTaskType() {
         return TaskType.HORIZONTAL_FL;
@@ -330,7 +616,36 @@ public class FlTaskExecutor extends AbstractTaskExecutor {
     public boolean cancel(String taskId) {
         CANCEL_FLAGS.put(taskId, Boolean.TRUE);
         log.info("FL任务取消标志已设置: {}", taskId);
-        return true;
+
+        TbTask task = taskMapper.selectById(taskId);
+        if (task == null) {
+            log.warn("cancel FL 任务 {} 时未找到任务", taskId);
+            return false;
+        }
+        FlRunningState state = parseRunningState(task.getfExecutionLog());
+        if (state == null) {
+            return true;
+        }
+
+        boolean anyStopped = false;
+        for (FlRunningState.Party p : new FlRunningState.Party[]{state.alice, state.bob}) {
+            if (p == null || p.jobId == null || p.agentEndpoint == null) {
+                continue;
+            }
+            try {
+                boolean ok = agentClient.stopJob(p.agentEndpoint, p.jobId);
+                log.info("FL cancel: 通知 agent 停止 {} (jobId={}), agent 响应={}", p.party, p.jobId, ok);
+                if (ok) {
+                    anyStopped = true;
+                }
+            } catch (Exception e) {
+                log.warn("FL cancel: stop {} (jobId={}) 失败: {}", p.party, p.jobId, e.getMessage());
+            }
+        }
+        if (state.clusterId != null) {
+            releaseClusterQuietly(state.clusterId);
+        }
+        return anyStopped;
     }
 
     @Override

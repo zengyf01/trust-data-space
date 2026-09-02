@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.Collection;
 
 /**
  * 隐私计算服务实现
@@ -43,6 +44,12 @@ public class PrivacyComputeServiceImpl implements IPrivacyComputeService {
 
     @Autowired
     private com.tds.dos.service.msp.executor.PsiTaskExecutor psiTaskExecutor;
+
+    @Autowired
+    private com.tds.dos.service.msp.executor.FlTaskExecutor flTaskExecutor;
+
+    @Autowired
+    private com.tds.dos.service.msp.executor.VflTaskExecutor vflTaskExecutor;
 
     // 任务状态常量 (与 MSP TaskStatus 对应)
     private static final int STATUS_CREATED = 1;
@@ -137,20 +144,145 @@ public class PrivacyComputeServiceImpl implements IPrivacyComputeService {
     }
 
     @Override
-    public void cancelTask(String taskId) {
-        // PSI 任务额外：先发取消标志 + 调两方 stopJob，再让 TaskService 标 CANCELLED。
-        // 非 PSI 任务走原流程。
+    public boolean updateTask(String taskId, Map<String, Object> params) {
         TbTask task = taskService.getTask(taskId);
-        if (task != null && task.getfType() != null && task.getfType() == 1
-            && psiTaskExecutor != null) {
-            psiTaskExecutor.cancel(taskId);
+        if (task == null) {
+            log.warn("updateTask failed: task not found, taskId={}", taskId);
+            return false;
+        }
+        // 仅允许编辑未执行的任务（CREATED=1 或 PENDING=2）
+        if (task.getfStatus() == null || (task.getfStatus() != STATUS_CREATED && task.getfStatus() != STATUS_PENDING)) {
+            log.warn("updateTask failed: task status is not CREATED or PENDING, taskId={}, status={}", taskId, task.getfStatus());
+            return false;
+        }
+
+        // 更新任务名称
+        String taskName = (String) params.getOrDefault("taskName", params.get("name"));
+        if (taskName != null && !taskName.trim().isEmpty()) {
+            task.setfName(taskName.trim());
+        }
+
+        // 更新描述
+        String description = (String) params.get("description");
+        if (description != null) {
+            task.setfDescription(description);
+        }
+
+        // 更新节点模式
+        String nodeMode = (String) params.get("nodeMode");
+        if (nodeMode != null && !nodeMode.trim().isEmpty()) {
+            task.setfNodeMode(nodeMode.trim());
+        }
+
+        // 更新参与方
+        String partyANodeId = (String) params.get("partyANodeId");
+        String partyBNodeId = (String) params.get("partyBNodeId");
+        if (partyANodeId != null && partyBNodeId != null) {
+            List<String> participants = new ArrayList<>();
+            participants.add(partyANodeId);
+            participants.add(partyBNodeId);
+            task.setfParticipants(String.join(",", participants));
+        } else {
+            Object participants = params.get("participants");
+            if (participants instanceof List) {
+                task.setfParticipants(String.join(",", (List<String>) participants));
+            }
+        }
+
+        // 更新任务参数
+        if (params != null && !params.isEmpty()) {
+            try {
+                Map<String, String> taskParams = new HashMap<>();
+                for (Map.Entry<String, Object> entry : params.entrySet()) {
+                    if (entry.getValue() == null) {
+                        continue;
+                    }
+                    String key = entry.getKey();
+                    Object value = entry.getValue();
+                    // VFL 的 featureColumns 是 Map<party, List<String>>，需要展开为 partyAFeatureColumns / partyBFeatureColumns
+                    if ("featureColumns".equals(key) && value instanceof Map) {
+                        Map<?, ?> fc = (Map<?, ?>) value;
+                        Object aliceFeats = fc.get("alice");
+                        Object bobFeats = fc.get("bob");
+                        if (aliceFeats != null) {
+                            taskParams.put("partyAFeatureColumns", String.join(",",
+                                ((Collection<?>) aliceFeats).stream().map(String::valueOf).toArray(String[]::new)));
+                        }
+                        if (bobFeats != null) {
+                            taskParams.put("partyBFeatureColumns", String.join(",",
+                                ((Collection<?>) bobFeats).stream().map(String::valueOf).toArray(String[]::new)));
+                        }
+                        continue;
+                    }
+                    // 列表类型（如横向联邦 featureColumns）序列化为逗号分隔字符串，与创建任务保持一致
+                    if (value instanceof List) {
+                        taskParams.put(key, String.join(",",
+                            ((Collection<?>) value).stream().map(String::valueOf).toArray(String[]::new)));
+                        continue;
+                    }
+                    taskParams.put(key, String.valueOf(value));
+                }
+                task.setfParameters(new ObjectMapper().writeValueAsString(taskParams));
+            } catch (Exception e) {
+                log.warn("Failed to serialize task parameters during update: {}", e.getMessage());
+            }
+        }
+
+        task.setfUpdateTime(LocalDateTime.now());
+        taskMapper.updateById(task);
+        log.info("Task updated: {}", taskId);
+        return true;
+    }
+
+    @Override
+    public void cancelTask(String taskId) {
+        // PSI / FL / VFL 任务额外：先发取消标志 + 调两方 stopJob，再让 TaskService 标 CANCELLED。
+        // 非这些类型走原流程。
+        TbTask task = taskService.getTask(taskId);
+        if (task != null && task.getfType() != null) {
+            Integer type = task.getfType();
+            try {
+                if (type == 1 && psiTaskExecutor != null) {
+                    psiTaskExecutor.cancel(taskId);
+                } else if (type == 3 && flTaskExecutor != null) {
+                    flTaskExecutor.cancel(taskId);
+                } else if (type == 5 && vflTaskExecutor != null) {
+                    vflTaskExecutor.cancel(taskId);
+                }
+            } catch (Exception e) {
+                log.warn("cancelTask: 通知 executor 取消失败 taskId={}, type={}, err={}", taskId, type, e.getMessage());
+            }
         }
         taskService.cancelTask(taskId);
     }
 
     @Override
     public void deleteTask(String taskId) {
+        // 删除前先尝试取消（任务可能仍处于 RUNNING/PENDING），避免 agent 上的子进程泄漏
+        try {
+            TbTask task = taskService.getTask(taskId);
+            if (task != null && task.getfStatus() != null
+                && (task.getfStatus() == STATUS_RUNNING || task.getfStatus() == STATUS_PENDING)) {
+                cancelTask(taskId);
+            }
+        } catch (Exception e) {
+            log.warn("deleteTask: 取消运行中任务失败 taskId={}, err={}", taskId, e.getMessage());
+        }
         taskService.deleteTask(taskId);
+    }
+
+    @Override
+    public int deleteTasks(List<String> taskIds) {
+        int count = 0;
+        for (String taskId : taskIds) {
+            try {
+                deleteTask(taskId);
+                count++;
+            } catch (Exception e) {
+                log.error("批量删除任务失败: taskId={}", taskId, e);
+            }
+        }
+        return count;
     }
 
     @Override
@@ -285,22 +417,44 @@ public class PrivacyComputeServiceImpl implements IPrivacyComputeService {
     }
 
     @Override
-    public Map<String, Object> listTasks(int page, int size) {
+    public Map<String, Object> listTasks(int page, int size, Integer status, Integer type, String keyword) {
+        // 转换状态枚举
+        TaskStatus taskStatus = null;
+        if (status != null) {
+            taskStatus = TaskStatus.fromCode(status);
+        }
+        // 转换类型枚举
+        TaskType taskType = null;
+        if (type != null) {
+            taskType = TaskType.fromCode(type);
+        }
+
         com.tds.dos.common.core.PageResult<com.tds.dos.dal.msp.entity.TbTask> pageResult =
-            taskService.listTasks(page, size, null, null);
+            taskService.listTasks(page, size, taskStatus, taskType);
 
         List<Map<String, Object>> list = new ArrayList<>();
         if (pageResult != null && pageResult.getList() != null) {
             for (com.tds.dos.dal.msp.entity.TbTask task : pageResult.getList()) {
+                // 关键词过滤（内存过滤，因为taskService接口暂不支持keyword）
+                if (keyword != null && !keyword.trim().isEmpty()) {
+                    String taskId = task.getfId() != null ? task.getfId().toLowerCase() : "";
+                    String taskName = task.getfName() != null ? task.getfName().toLowerCase() : "";
+                    if (!taskId.contains(keyword.toLowerCase()) && !taskName.contains(keyword.toLowerCase())) {
+                        continue;
+                    }
+                }
+
                 Map<String, Object> item = new HashMap<>();
                 item.put("taskId", task.getfId());
                 item.put("name", task.getfName());
                 item.put("type", task.getfType());
                 item.put("status", task.getfStatus());
                 item.put("createTime", task.getfCreateTime() != null ? task.getfCreateTime().toString() : null);
+                item.put("updateTime", task.getfUpdateTime() != null ? task.getfUpdateTime().toString() : null);
                 item.put("nodeMode", task.getfNodeMode());
                 item.put("description", task.getfDescription());
                 item.put("algorithm", task.getfAlgorithm());
+                item.put("creator", task.getfCreator());
                 item.put("parameters", task.getfParameters());
                 item.put("code", task.getfCode());
                 list.add(item);
@@ -400,6 +554,67 @@ public class PrivacyComputeServiceImpl implements IPrivacyComputeService {
     }
 
     @Override
+    public void executePirTask(String taskId) {
+        // PIR 路径走通用 executeTask，由 TaskService 按 TaskType.PIR 路由到 PirTaskExecutor
+        executeTask(taskId);
+    }
+
+    @Override
+    public byte[] downloadPirResultFile(String taskId, String party) {
+        String normalized = party == null ? "" : party.toLowerCase();
+        if (!"client".equals(normalized)) {
+            throw new IllegalArgumentException("PIR party 只能是 client，当前值: " + party
+                + "（server 端不产生对外的查询结果 CSV）");
+        }
+
+        TbTask task = taskService.getTask(taskId);
+        if (task == null) {
+            throw new RuntimeException("任务不存在: " + taskId);
+        }
+        if (task.getfResult() == null || task.getfResult().isEmpty()) {
+            throw new RuntimeException("任务尚未产生结果，请等待完成后再下载");
+        }
+
+        String csvPath;
+        try {
+            Map<String, Object> result = objectMapper.readValue(task.getfResult(), Map.class);
+            Map<String, Object> outputPaths = (Map<String, Object>) result.get("output_path");
+            if (outputPaths == null) {
+                throw new RuntimeException("任务结果不含 output_path，可能不是 PIR 任务");
+            }
+            Object pathObj = outputPaths.get(normalized);
+            if (pathObj == null || "null".equals(String.valueOf(pathObj))) {
+                throw new RuntimeException("任务结果缺少 party=" + normalized + " 的 output_path");
+            }
+            csvPath = String.valueOf(pathObj);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new RuntimeException("解析任务结果失败: " + e.getMessage(), e);
+        }
+
+        // PIR 双方参与方节点 ID 直接从 f_parameters 取（不依赖 f_participants 顺序）
+        String clientNodeId = null;
+        if (task.getfParameters() != null && !task.getfParameters().isEmpty()) {
+            try {
+                Map<String, String> p = objectMapper.readValue(task.getfParameters(), Map.class);
+                clientNodeId = p.get("clientNodeId");
+            } catch (Exception e) {
+                log.warn("解析任务参数失败: {}", e.getMessage());
+            }
+        }
+        if (clientNodeId == null || clientNodeId.isEmpty()) {
+            throw new RuntimeException("任务参数缺少 clientNodeId，无法定位结果文件所在节点");
+        }
+
+        TbNode node = nodeService.getNode(clientNodeId);
+        if (node == null || node.getfEndpoint() == null) {
+            throw new RuntimeException("客户端节点未找到或未注册端点: " + clientNodeId);
+        }
+
+        // 旁路下载，不依赖 Ray 集群 / jobId 鉴权
+        return agentClient.downloadNodeFile(node.getfEndpoint(), csvPath);
+    }
+
+    @Override
     public String createMpcTask(String taskName, List<String> participants,
                                  String algorithm, Map<String, Object> params) {
         Map<String, Object> taskParams = new HashMap<>();
@@ -455,6 +670,9 @@ public class PrivacyComputeServiceImpl implements IPrivacyComputeService {
         if (params.get("learningRate") != null) {
             taskParams.put("learningRate", params.get("learningRate"));
         }
+        if (params.get("deliveryMode") != null) {
+            taskParams.put("deliveryMode", params.get("deliveryMode"));
+        }
 
         return createTask(taskParams);
     }
@@ -491,10 +709,17 @@ public class PrivacyComputeServiceImpl implements IPrivacyComputeService {
             taskParams.put("idColumn", String.valueOf(params.get("idColumn")));
         }
         if (params.get("labelOwner") != null) {
-            taskParams.put("labelOwner", String.valueOf(params.get("labelOwner")));
+            String labelOwner = String.valueOf(params.get("labelOwner"));
+            // 只允许 alice / bob；其他值视为非法并归一化为 alice，避免把节点ID误当角色写入
+            if ("alice".equalsIgnoreCase(labelOwner) || "bob".equalsIgnoreCase(labelOwner)) {
+                taskParams.put("labelOwner", labelOwner.toLowerCase());
+            } else {
+                log.warn("createVerticalFlTask: labelOwner={} 非 alice/bob, 归一化为 alice", labelOwner);
+                taskParams.put("labelOwner", "alice");
+            }
         } else {
-            // 默认标签持有方为第一个参与方
-            taskParams.put("labelOwner", participants != null && !participants.isEmpty() ? participants.get(0) : "alice");
+            // 默认标签持有方为参与方1（alice），而非第一个节点的 nodeId
+            taskParams.put("labelOwner", "alice");
         }
 
         // featureColumns 是 Map<String, List<String>>，需要序列化
@@ -713,11 +938,16 @@ public class PrivacyComputeServiceImpl implements IPrivacyComputeService {
 
     @Override
     public String registerNode(String nodeId, String nodeName, String endpoint, String nodeMode) {
+        return registerNode(nodeId, nodeName, endpoint, nodeMode, 6379);
+    }
+
+    public String registerNode(String nodeId, String nodeName, String endpoint, String nodeMode, Integer rayPort) {
         NodeDTO nodeDTO = new NodeDTO();
         nodeDTO.setNodeId(nodeId);
         nodeDTO.setNodeName(nodeName);
         nodeDTO.setEndpoint(endpoint);
         nodeDTO.setNodeMode(nodeMode != null ? nodeMode : "RAY");
+        nodeDTO.setRayPort(rayPort != null ? rayPort : 6379);
         return nodeService.registerNode(nodeDTO);
     }
 

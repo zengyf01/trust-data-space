@@ -2,8 +2,11 @@ package com.tds.dos.service.msp.executor;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tds.dos.dal.msp.entity.TbTask;
+import com.tds.dos.service.msp.task.TaskServiceImpl;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 
 import java.util.HashMap;
 import java.util.List;
@@ -18,6 +21,14 @@ public abstract class AbstractTaskExecutor implements ITaskExecutor {
     protected final Logger log = LoggerFactory.getLogger(getClass());
     protected final ObjectMapper objectMapper = new ObjectMapper();
 
+    /**
+     * 用 @Lazy 打破循环依赖：
+     * TaskServiceImpl → TaskExecutorFactory → Executor → TaskServiceImpl
+     */
+    @Autowired
+    @Lazy
+    protected TaskServiceImpl taskService;
+
     @Override
     public String execute(String taskId, TbTask task) {
         try {
@@ -30,6 +41,19 @@ public abstract class AbstractTaskExecutor implements ITaskExecutor {
         } catch (Exception e) {
             log.error("Task {} execution failed: {}", taskId, e.getMessage(), e);
             return buildErrorResponse(e.getMessage());
+        }
+    }
+
+    /**
+     * 记录一条阶段日志（子类在每个阶段关键点调用）
+     */
+    protected void logStage(String taskId, String stage, String message) {
+        logStage(taskId, stage, "info", message);
+    }
+
+    protected void logStage(String taskId, String stage, String level, String message) {
+        if (taskService != null) {
+            taskService.appendStageLog(taskId, stage, level, message);
         }
     }
 

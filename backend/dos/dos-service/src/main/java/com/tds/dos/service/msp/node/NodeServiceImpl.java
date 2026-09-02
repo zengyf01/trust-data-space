@@ -46,6 +46,7 @@ public class NodeServiceImpl implements INodeService {
         node.setfEndpoint(dto.getEndpoint());
         node.setfExternalEndpoint(dto.getExternalEndpoint());
         node.setfRayEndpoint(dto.getRayEndpoint());
+        node.setfRayPort(dto.getRayPort() != null ? dto.getRayPort() : 6379);
         node.setfLastHeartbeat(LocalDateTime.now());
         node.setfCreateTime(LocalDateTime.now());
         node.setfUpdateTime(LocalDateTime.now());

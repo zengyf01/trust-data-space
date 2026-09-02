@@ -182,76 +182,67 @@ start_agent_service() {
     echo "Agent服务已启动，监听端口 8081"
 }
 
-# Create test data file
+# 准备银行业务场景测试数据
+# HFL: 横向联邦 - 两个支行联合反欺诈建模
+#   /tmp/hfl_alice.csv   Alice (招行A支行, 80客户)
+#   /tmp/hfl_bob.csv     Bob   (建行支行,   80客户)
+# VFL: 纵向联邦 - 银行 + 电商联合信用评分
+#   /tmp/vfl_alice.csv   Alice (银行方, 含违约标签)
+#   /tmp/vfl_bob.csv     Bob   (电商方, 无标签)
+# 回退样例: /data/data.csv -> Alice 的 HFL 数据, 兼容 PSI 等历史用例
 create_test_data() {
-    echo "[$(date)] 创建测试数据文件..."
+    echo "[$(date)] 准备银行业务场景测试数据..."
 
-    # Determine data content based on NODE_ID
-    local data_file="/tmp/data_content.csv"
+    local banking_src="/app/banking-data"
 
     case "${NODE_ID}" in
         *001)
-            # Alice: 8条数据
-            cat > "$data_file" << 'EOF'
-id,name,age,phone,email
-1,张三,28,13800138001,zhangsan@example.com
-2,李四,35,13800138002,lisi@example.com
-3,王五,42,13800138003,wangwu@example.com
-4,赵六,31,13800138004,zhaoliu@example.com
-5,孙七,26,13800138005,sunqi@example.com
-6,周八,39,13800138006,zhouba@example.com
-7,吴九,33,13800138007,wujiu@example.com
-8,郑十,45,13800138008,zhengshi@example.com
-EOF
-            echo "Alice 测试数据已创建 (8条)"
+            # Alice 节点: HFL 招行A支行 + VFL 银行方
+            if [ -d "${banking_src}" ]; then
+                cp "${banking_src}/hfl_alice.csv" /tmp/hfl_alice.csv
+                cp "${banking_src}/vfl_alice.csv" /tmp/vfl_alice.csv
+                # 兼容历史 PSI demo: 把 HFL 数据复制到 /data/data.csv
+                cp "${banking_src}/hfl_alice.csv" /data/data.csv 2>/dev/null || true
+                echo "Alice 银行数据已从镜像拷贝 -> /tmp/hfl_alice.csv, /tmp/vfl_alice.csv"
+            else
+                echo "镜像未打包 banking-data/, 改用 Python 脚本动态生成..."
+                python3 /app/data/generate_banking_data.py
+                cp /tmp/hfl_alice.csv /data/data.csv 2>/dev/null || true
+            fi
             ;;
         *002)
-            # Bob: 20条数据，前5条与Alice相同
-            cat > "$data_file" << 'EOF'
-id,name,age,phone,email
-1,张三,28,13800138001,zhangsan@example.com
-2,李四,35,13800138002,lisi@example.com
-3,王五,42,13800138003,wangwu@example.com
-4,赵六,31,13800138004,zhaoliu@example.com
-5,孙七,26,13800138005,sunqi@example.com
-16,钱十一,27,13800138016,qian11@example.com
-17,孙十二,32,13800138017,sun12@example.com
-18,周十三,38,13800138018,zhou13@example.com
-19,吴十四,29,13800138019,wu14@example.com
-20,郑十五,41,13800138020,zheng15@example.com
-21,冯十六,33,13800138021,feng16@example.com
-22,陈十七,36,13800138022,chen17@example.com
-23,褚十八,44,13800138023,chu18@example.com
-24,卫十九,30,13800138024,wei19@example.com
-25,蒋二十,28,13800138025,jiang20@example.com
-26,沈二十一,34,13800138026,shen21@example.com
-27,韩二十二,40,13800138027,han22@example.com
-28,杨二十三,31,13800138028,yang23@example.com
-29,朱二十四,37,13800138029,zhu24@example.com
-30,秦二十五,43,13800138030,qin25@example.com
-EOF
-            echo "Bob 测试数据已创建 (20条，前5条与Alice相同)"
+            # Bob 节点: HFL 建行支行 + VFL 电商方
+            if [ -d "${banking_src}" ]; then
+                cp "${banking_src}/hfl_bob.csv" /tmp/hfl_bob.csv
+                cp "${banking_src}/vfl_bob.csv" /tmp/vfl_bob.csv
+                echo "Bob 银行数据已从镜像拷贝 -> /tmp/hfl_bob.csv, /tmp/vfl_bob.csv"
+            else
+                echo "镜像未打包 banking-data/, 改用 Python 脚本动态生成..."
+                python3 /app/data/generate_banking_data.py
+            fi
             ;;
         *)
-            # 默认数据
-            cat > "$data_file" << 'EOF'
+            # 其他节点: 退回到最小 demo 数据
+            cat > /data/data.csv << 'EOF'
 id,name,age,phone,email
 1,测试用户1,25,13900000001,test1@example.com
 2,测试用户2,30,13900000002,test2@example.com
 3,测试用户3,35,13900000003,test3@example.com
 EOF
-            echo "默认测试数据已创建 (3条)"
+            chmod 666 /data/data.csv
+            echo "默认 demo 数据已创建 (3条)"
             ;;
     esac
 
-    # Copy to /data using root privileges
-    echo "[$(date)] 复制数据文件到 /data..."
-    cp "$data_file" /data/data.csv
-    chmod 666 /data/data.csv
+    # 调整权限, 保证 USER=ray 可读
+    for f in /tmp/hfl_alice.csv /tmp/hfl_bob.csv /tmp/vfl_alice.csv /tmp/vfl_bob.csv /data/data.csv; do
+        if [ -f "$f" ]; then
+            chmod 666 "$f"
+        fi
+    done
 
-    echo "测试数据文件: /data/data.csv"
-    echo "文件内容:"
-    cat /data/data.csv
+    echo "数据文件清单:"
+    ls -la /tmp/hfl_*.csv /tmp/vfl_*.csv /data/data.csv 2>/dev/null || true
 }
 
 # Main

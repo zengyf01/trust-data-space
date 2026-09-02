@@ -39,6 +39,14 @@ public interface IPrivacyComputeService {
     String getTaskResult(String taskId);
 
     /**
+     * 更新未执行任务（仅 status=1 CREATED 的任务可编辑）
+     * @param taskId 任务ID
+     * @param params 更新后的任务参数
+     * @return 是否更新成功
+     */
+    boolean updateTask(String taskId, Map<String, Object> params);
+
+    /**
      * 获取任务生成的代码（Python代码）
      * @param taskId 任务ID
      * @return 生成的代码
@@ -58,6 +66,13 @@ public interface IPrivacyComputeService {
     void deleteTask(String taskId);
 
     /**
+     * 批量删除任务
+     * @param taskIds 任务ID列表
+     * @return 删除成功的数量
+     */
+    int deleteTasks(List<String> taskIds);
+
+    /**
      * 根据ID获取任务详情
      * @param taskId 任务ID
      * @return 任务实体
@@ -68,9 +83,12 @@ public interface IPrivacyComputeService {
      * 获取任务列表
      * @param page 页码
      * @param size 每页大小
+     * @param status 任务状态筛选 (可选, 1=已创建, 2=待执行, 3=运行中, 4=已完成, 5=失败, 6=已取消)
+     * @param type 任务类型筛选 (可选, 1=PSI, 2=MPC, 3=横向联邦, 4=自定义代码, 5=纵向联邦, 6=复合任务, 7=组件DAG, 8=PIR)
+     * @param keyword 关键词搜索 (可选, 搜索任务ID或名称)
      * @return 任务列表分页结果
      */
-    Map<String, Object> listTasks(int page, int size);
+    Map<String, Object> listTasks(int page, int size, Integer status, Integer type, String keyword);
 
     /**
      * 下载 PSI 任务一方的结果 CSV（容器内 /tmp/psi_result_{taskId}_{party}.csv）
@@ -132,6 +150,21 @@ public interface IPrivacyComputeService {
      * @return PIR查询结果
      */
     Map<String, Object> executePirTaskWithResult(Map<String, Object> params);
+
+    /**
+     * 执行 PIR 任务（已创建，仅触发执行，由 PirTaskExecutor 调度）
+     * @param taskId 任务 ID
+     */
+    void executePirTask(String taskId);
+
+    /**
+     * 下载 PIR 任务的客户端结果 CSV（容器内 /tmp/pir_result_<taskId>_client.csv）
+     * 现阶段仅暴露 party=client；party=server 抛异常（server 端不产生 user-facing 结果）
+     * @param taskId PIR 任务 ID
+     * @param party  必须是 client（其它值抛 IllegalArgumentException）
+     * @return CSV 字节内容；任务未完成或文件不存在时抛 RuntimeException
+     */
+    byte[] downloadPirResultFile(String taskId, String party);
 
     // ==================== MPC 多方计算 ====================
 
@@ -213,6 +246,11 @@ public interface IPrivacyComputeService {
      * @return 注册结果
      */
     String registerNode(String nodeId, String nodeName, String endpoint, String nodeMode);
+
+    /**
+     * 注册节点（指定 Ray 端口，默认 6379）
+     */
+    String registerNode(String nodeId, String nodeName, String endpoint, String nodeMode, Integer rayPort);
 
     /**
      * 节点心跳

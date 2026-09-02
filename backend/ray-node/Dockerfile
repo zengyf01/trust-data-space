@@ -15,29 +15,17 @@ RUN mkdir -p /data && chmod 777 /data
 # Switch back to ray user for runtime
 USER ray
 
-# Why these specific pins (verified by test on 2026-07-31, do NOT change without re-validating):
+# Why these specific pins (verified by test on 2026-09-01, do NOT change without re-validating):
 #
-#  - ray 2.2.0:
-#      Base image ships Ray 2.9.0, but the running SecretFlow PSI flow
-#      (cluster_config -> sf.init(ray_mode=False) + spu.psi) requires a
-#      single consistent Ray version across head and worker. Tests showed
-#      Ray 2.9.0 + 2.2.0 in the same cluster triggers
-#      "Version mismatch: ... GCS has started but no raylets have
-#      registered yet." Pinning both head and worker to 2.2.0 works.
+#  - secretflow==1.10.0b1 (NOT 1.14.0b0 / NOT secretflow-lite):
+#      PyPI 上 pir_setup / pir_query 唯一存在的版本区间是 1.5.x–1.10.0b1（1.11.0b1 后
+#      被 apsi_send/apsi_receive 替代）。1.10.0b1 是最后一个含 pir_setup 的版本。
+#      同时 psi-main 二进制仍来自 psi-anolis8:latest（v0.5.0b0），包含 APSI 协议，
+#      与 spu.pir_query 内置的 PIR_PROTOCOL_KEYWORD_PIR_APSI 兼容。
 #
-#  - secretflow-lite 1.13.0b0 (NOT the full secretflow==1.14.0b0):
-#      Full secretflow 1.14.0b0 pulls in secretflow-ray 2.2.0, which
-#      overwrites ray/__init__.py with a 2.2.0 __version__ string while
-#      the C++ binaries stay 2.9.0 -> version mismatch. secretflow-lite
-#      provides the `sf` module with PRODUCTION/DEBUG modes only, which
-#      is exactly what ray_mode=False uses. PRODUCTION is the mode the
-#      PSI script uses, so the missing SIMULATION/RAY_PRODUCTION
-#      strategies (which need the empty secretflow_fl package) are not
-#      relevant here.
-#
-#  - spu / sf_heu: pulled transitively by secretflow-lite, pinned for
-#    reproducibility so future secretflow-lite upgrades don't drift the
-#    SPU runtime version we tested against.
+#  - ray 不再 pin：secretflow==1.10.0b1 要求 ray==2.9.3，与 base image 的 ray==2.9.0
+#      属于 2.9.x 同主版本，pip 升级到 2.9.3 即可（之前 pin ray==2.2.0 是 secretflow-lite
+#      的需求；新版 secretflow 已无此约束）。spu/sf_heu 由 secretflow 传递依赖锁定。
 RUN pip install --no-cache-dir \
     requests \
     numpy \
@@ -48,10 +36,7 @@ RUN pip install --no-cache-dir \
     pyarrow \
     scipy \
     && pip install --no-cache-dir \
-        'ray==2.2.0' \
-        'spu==0.9.4.dev20250618' \
-        'sf_heu==0.6.0.dev20250514' \
-        'secretflow-lite==1.13.0b0'
+        'secretflow==1.10.0b1'
 
 # Copy PIR binary from official PSI image
 # 二进制在镜像内 /root/main，ENTRYPOINT ["../main"]
@@ -71,6 +56,11 @@ WORKDIR /app
 # are dead code left over from a previous iteration.
 COPY start.sh /app/start.sh
 COPY agent.py /app/agent.py
+
+# 银行业务场景数据 (横向联邦反欺诈 + 纵向联邦信用评分)
+COPY banking-data/ /app/banking-data/
+# Python 生成脚本 (镜像内未携带预生成数据时, 用它动态生成)
+COPY data/generate_banking_data.py /app/data/generate_banking_data.py
 
 # Expose Ray ports and Agent HTTP port
 EXPOSE 6379 8265 10001 8081

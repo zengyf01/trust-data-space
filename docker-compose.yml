@@ -77,11 +77,42 @@ services:
       retries: 10
       start_period: 60s
     networks:
-      - tds-net
+      - dos-net
     deploy:
       resources:
         limits:
           memory: 1G
+
+  # ============================================================
+  # DOS 独立 Redis
+  # ============================================================
+  dos-redis:
+    image: redis:7-alpine
+    container_name: dos-redis
+    restart: unless-stopped
+    ports:
+      - "${DOS_REDIS_PORT:-6380}:6379"
+    volumes:
+      - dos_redis_data:/data
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - dos-net
+    deploy:
+      resources:
+        limits:
+          memory: 512M
 
   redis:
     image: redis:7-alpine
@@ -172,16 +203,23 @@ services:
       SPRING_DATASOURCE_URL: jdbc:mysql://dos-mysql:3306/dos?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      SPRING_REDIS_HOST: redis
+      SPRING_REDIS_HOST: dos-redis
       SPRING_REDIS_PORT: 6379
     ports:
       - "${DOS_API_PORT}:8080"
     depends_on:
       dos-mysql:
         condition: service_healthy
-      redis:
+      dos-redis:
         condition: service_healthy
+      # 解除与 TDS 用户中心/连接器隧道的硬依赖后，此项可移除；
+      # 当前保留作为可选弱依赖（tds.integration.enabled=false 时不实际调用）。
+      tds-api:
+        condition: service_started
     networks:
+      - dos-net
+      # 加入 tds-net 仅用于解析 tds-api 主机名（用户中心登录、连接器隧道）。
+      # 实际 HTTP 调用由 tds.integration.enabled 控制，关闭后可纯 DOS 运行。
       - tds-net
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -303,6 +341,11 @@ services:
     depends_on:
       - dos-api
     networks:
+      # 同时挂在 dos-net 与 tds-net：
+      #   - dos-net: 解析 dos-api（独立运行 DOS 时必需）
+      #   - tds-net: 当 tds.api.url 仍指向 tds-api 时解析 tds-api（可选）
+      # 解耦完成后可移除 tds-net，让 dos-frontend 仅依赖 dos-net。
+      - dos-net
       - tds-net
     deploy:
       resources:
@@ -350,13 +393,16 @@ services:
       USE_HOST_GATEWAY: "true"
     ports:
       - "${AGENT_PORT_RAY1:-8091}:8081"
-      - "6380:6379"
+      - "16380:6379"
       - "8265:8265"
     volumes:
       - ray_node_data:/data
     shm_size: '4gb'
     networks:
-      - tds-net
+      - dos-net
+    depends_on:
+      dos-api:
+        condition: service_started
     extra_hosts:
       - "host.docker.internal:host-gateway"
     deploy:
@@ -382,47 +428,22 @@ services:
       USE_HOST_GATEWAY: "true"
     ports:
       - "${AGENT_PORT_RAY2:-8092}:8081"
-      - "6381:6379"
+      - "16381:6379"
       - "8266:8265"
     volumes:
       - ray_node_2_data:/data
     shm_size: '4gb'
     networks:
-      - tds-net
+      - dos-net
+    depends_on:
+      dos-api:
+        condition: service_started
     extra_hosts:
       - "host.docker.internal:host-gateway"
     deploy:
       resources:
         limits:
           memory: 8G
-
-  # ============================================================
-  # API 网关 (端口 8090)
-  # ============================================================
-  gateway:
-    build:
-      context: ./backend/gateway
-      dockerfile: Dockerfile
-    image: tds/tds-gateway:latest
-    container_name: tds-gateway
-    restart: unless-stopped
-    ports:
-      - "${GATEWAY_PORT:-8090}:8090"
-    environment:
-      TZ: ${TZ}
-    networks:
-      - tds-net
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8090/actuator/health || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 10
-      start_period: 60s
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-
 # ============================================================
 # 持久化卷
 # ============================================================
@@ -435,6 +456,8 @@ volumes:
     name: datar-mysql-data
   redis_data:
     name: tds-redis-data
+  dos_redis_data:
+    name: dos-redis-data
   ray_node_data:
     name: ray-node-1-data
   ray_node_2_data:
@@ -447,3 +470,6 @@ networks:
   tds-net:
     driver: bridge
     name: tds-net
+  dos-net:
+    driver: bridge
+    name: dos-net

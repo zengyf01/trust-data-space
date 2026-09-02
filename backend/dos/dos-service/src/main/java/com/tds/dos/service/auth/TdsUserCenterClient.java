@@ -1,6 +1,7 @@
 package com.tds.dos.service.auth;
 
 import com.tds.dos.common.core.ApiResponse;
+import com.tds.dos.common.exception.BusinessException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,23 +14,42 @@ import java.util.Map;
 
 /**
  * TDS用户中心客户端 - DOS通过HTTP调用TDS统一用户中心API
+ *
+ * <p>当 <code>tds.integration.enabled=false</code> 时，所有方法立即抛出
+ * {@link BusinessException}（错误消息 "TDS integration disabled"），由
+ * {@code AuthServiceImpl} 捕获后走本地降级登录。</p>
  */
 @Component
 public class TdsUserCenterClient {
 
     private static final Logger logger = LoggerFactory.getLogger(TdsUserCenterClient.class);
 
+    /**
+     * 用于上层识别"集成已关闭"语义的统一错误消息，调用方据此走降级分支。
+     */
+    public static final String ERR_INTEGRATION_DISABLED = "TDS integration disabled";
+
     @Value("${tds.api.url:http://tds-api/api/tds}")
     private String tdsApiUrl;
 
+    @Value("${tds.integration.enabled:true}")
+    private boolean integrationEnabled;
+
     @Autowired
     private RestTemplate restTemplate;
+
+    private void requireEnabled() {
+        if (!integrationEnabled) {
+            throw new BusinessException(ERR_INTEGRATION_DISABLED);
+        }
+    }
 
     /**
      * 调用TDS用户中心登录
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> login(String username, String password, String appId) {
+        requireEnabled();
         logger.info("调用TDS用户中心登录: username={}, appId={}", username, appId);
 
         try {
@@ -65,6 +85,7 @@ public class TdsUserCenterClient {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> getUserPage(int currentPage, int pageSize, String keyword) {
+        requireEnabled();
         try {
             String url = tdsApiUrl + "/organization/user/page?currentPage=" + currentPage
                 + "&pageSize=" + pageSize;
@@ -94,6 +115,7 @@ public class TdsUserCenterClient {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> getUserById(String userId) {
+        requireEnabled();
         try {
             String url = tdsApiUrl + "/organization/user/" + userId;
 
@@ -118,6 +140,7 @@ public class TdsUserCenterClient {
      * 验证Token有效性
      */
     public boolean verifyToken(String token) {
+        requireEnabled();
         try {
             String url = tdsApiUrl + "/organization/token/verify?token=" + token;
             ResponseEntity<Map> response = restTemplate.getForEntity(url, Map.class);
@@ -134,6 +157,7 @@ public class TdsUserCenterClient {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> createUser(Map<String, Object> userData) {
+        requireEnabled();
         try {
             String url = tdsApiUrl + "/organization/user";
 
@@ -163,6 +187,7 @@ public class TdsUserCenterClient {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> updateUser(String userId, Map<String, Object> userData) {
+        requireEnabled();
         try {
             String url = tdsApiUrl + "/organization/user/" + userId;
 
@@ -191,6 +216,7 @@ public class TdsUserCenterClient {
      * 删除用户
      */
     public boolean deleteUser(String userId) {
+        requireEnabled();
         try {
             String url = tdsApiUrl + "/organization/user/" + userId;
 

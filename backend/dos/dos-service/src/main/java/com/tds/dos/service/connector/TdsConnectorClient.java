@@ -22,15 +22,27 @@ public class TdsConnectorClient implements ITdsConnectorClient {
 
     private static final Logger logger = LoggerFactory.getLogger(TdsConnectorClient.class);
 
-    @Value("${tds.api.url:http://tds-api}")
+    public static final String ERR_INTEGRATION_DISABLED = "TDS connector integration disabled";
+
+    @Value("${tds.connector-url:http://tds-api}")
     private String tdsApiUrl;
+
+    @Value("${tds.integration.enabled:true}")
+    private boolean integrationEnabled;
 
     @Autowired
     private RestTemplate restTemplate;
 
+    private void requireEnabled() {
+        if (!integrationEnabled) {
+            throw new BusinessException(ERR_INTEGRATION_DISABLED);
+        }
+    }
+
     @Override
     @SuppressWarnings("unchecked")
     public List<ConnectorInfo> getAvailableConnectors(String spaceId, Integer type) {
+        requireEnabled();
         logger.info("获取可用连接器: spaceId={}, type={}", spaceId, type);
 
         try {
@@ -75,6 +87,7 @@ public class TdsConnectorClient implements ITdsConnectorClient {
 
     @Override
     public TunnelSession applyTunnelSession(String sn) {
+        requireEnabled();
         logger.info("申请隧道会话: sn={}", sn);
 
         try {
@@ -114,6 +127,7 @@ public class TdsConnectorClient implements ITdsConnectorClient {
 
     @Override
     public TunnelCommandResult executeViaTunnel(String sessionId, String command) {
+        requireEnabled();
         logger.info("通过隧道执行命令: sessionId={}, command={}", sessionId, command);
 
         try {
@@ -149,6 +163,7 @@ public class TdsConnectorClient implements ITdsConnectorClient {
 
     @Override
     public void releaseTunnelSession(String sessionId) {
+        requireEnabled();
         logger.info("释放隧道会话: sessionId={}", sessionId);
 
         try {
@@ -161,6 +176,7 @@ public class TdsConnectorClient implements ITdsConnectorClient {
 
     @Override
     public TunnelStatus getTunnelStatus(String sn) {
+        requireEnabled();
         logger.info("查询隧道状态: sn={}", sn);
 
         try {
@@ -188,6 +204,7 @@ public class TdsConnectorClient implements ITdsConnectorClient {
 
     @Override
     public String getServerPublicKey() {
+        requireEnabled();
         logger.info("获取服务端公钥");
 
         try {

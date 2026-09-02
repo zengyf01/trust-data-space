@@ -73,6 +73,7 @@ public class PrivacyComputeController {
         data.put("code", task.getfCode());
         data.put("result", task.getfResult());
         data.put("executionLog", task.getfExecutionLog());
+        data.put("stageLogs", task.getfStageLogs());
         data.put("creator", task.getfCreator());
         data.put("createTime", task.getfCreateTime() != null ? task.getfCreateTime().toString() : null);
         data.put("updateTime", task.getfUpdateTime() != null ? task.getfUpdateTime().toString() : null);
@@ -119,13 +120,47 @@ public class PrivacyComputeController {
     }
 
     /**
-     * 获取任务列表
+     * 批量删除任务（仅 status=5 失败 或 status=6 已取消的任务可删除）
+     */
+    @DeleteMapping("/task/batch")
+    public ApiResponse<?> batchDeleteTasks(@RequestBody List<String> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return ApiResponse.error("请选择要删除的任务");
+        }
+        int count = privacyComputeService.deleteTasks(taskIds);
+        return ApiResponse.success(Map.of("count", count, "result", "批量删除完成，成功删除 " + count + " 个任务"));
+    }
+
+    /**
+     * 更新未执行任务（仅 status=1 CREATED 的任务可编辑）
+     */
+    @PutMapping("/task/{taskId}")
+    public ApiResponse<?> updateTask(@PathVariable String taskId, @RequestBody Map<String, Object> params) {
+        com.tds.dos.dal.msp.entity.TbTask task = privacyComputeService.getTaskById(taskId);
+        if (task == null) {
+            return ApiResponse.error("任务不存在");
+        }
+        if (task.getfStatus() != 1 && task.getfStatus() != 2) {
+            return ApiResponse.error("任务已执行，无法编辑。当前状态: " + task.getfStatus() + "（仅已创建/待执行状态的任务可编辑）");
+        }
+        boolean success = privacyComputeService.updateTask(taskId, params);
+        if (success) {
+            return ApiResponse.success(Map.of("taskId", taskId, "result", "更新成功"));
+        }
+        return ApiResponse.error("更新失败");
+    }
+
+    /**
+     * 获取任务列表（支持状态、类型筛选和关键词搜索）
      */
     @GetMapping("/task/list")
     public ApiResponse<Map<String, Object>> listTasks(
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        Map<String, Object> result = privacyComputeService.listTasks(page, size);
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(required = false) Integer status,
+            @RequestParam(required = false) Integer type,
+            @RequestParam(required = false) String keyword) {
+        Map<String, Object> result = privacyComputeService.listTasks(page, size, status, type, keyword);
         return ApiResponse.success(result);
     }
 
@@ -312,6 +347,39 @@ public class PrivacyComputeController {
         ));
     }
 
+    /**
+     * 执行已创建的 PIR 任务
+     * @param taskId 任务ID
+     */
+    @PostMapping("/pir/{taskId}/execute")
+    public ApiResponse<?> executePirTask(@PathVariable String taskId) {
+        com.tds.dos.dal.msp.entity.TbTask task = privacyComputeService.getTaskById(taskId);
+        if (task == null) {
+            return ApiResponse.error("任务不存在");
+        }
+        if (task.getfStatus() != 1) { // CREATED = 1
+            return ApiResponse.error("任务状态不是已创建，无法执行。当前状态: " + task.getfStatus());
+        }
+        privacyComputeService.executePirTask(taskId);
+        return ApiResponse.success(Map.of("taskId", taskId, "status", "EXECUTING"));
+    }
+
+    /**
+     * 下载 PIR 任务一方的结果 CSV
+     * 现阶段仅支持 party=client；server 端不产生对外可见的查询结果
+     */
+    @GetMapping("/pir/{taskId}/result")
+    public org.springframework.http.ResponseEntity<byte[]> downloadPirResult(
+            @PathVariable String taskId,
+            @RequestParam(defaultValue = "client") String party) {
+        byte[] data = privacyComputeService.downloadPirResultFile(taskId, party);
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.parseMediaType("text/csv"));
+        headers.setContentDispositionFormData("attachment", "pir_result_" + taskId + "_" + party + ".csv");
+        return new org.springframework.http.ResponseEntity<>(data, headers,
+            org.springframework.http.HttpStatus.OK);
+    }
+
     // ==================== MPC 多方计算 ====================
 
     /**
@@ -485,8 +553,17 @@ public class PrivacyComputeController {
         String nodeName = (String) params.get("nodeName");
         String endpoint = (String) params.get("endpoint");
         String nodeMode = (String) params.getOrDefault("nodeMode", "RAY");
+        Object rayPortObj = params.get("rayPort");
+        Integer rayPort = null;
+        if (rayPortObj instanceof Number n) {
+            rayPort = n.intValue();
+        } else if (rayPortObj instanceof String s && !s.isEmpty()) {
+            rayPort = Integer.parseInt(s);
+        }
 
-        String result = privacyComputeService.registerNode(nodeId, nodeName, endpoint, nodeMode);
+        String result = (rayPort != null)
+            ? privacyComputeService.registerNode(nodeId, nodeName, endpoint, nodeMode, rayPort)
+            : privacyComputeService.registerNode(nodeId, nodeName, endpoint, nodeMode);
         return ApiResponse.success(Map.of("nodeId", nodeId, "result", result));
     }
 

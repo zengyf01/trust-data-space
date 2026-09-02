@@ -119,13 +119,17 @@
               <a-col :span="8">
                 <a-form-item label="PIR协议" required>
                   <a-select v-model:value="pirForm.pirType" placeholder="选择PIR协议">
+                    <a-select-option value="KEYWORD_PIR_LABELED_PSI">
+                      <span style="font-weight: 500">Keyword PIR（推荐）</span>
+                      <span style="color: #999; margin-left: 8px">SecretFlow Python API（容器化推荐）</span>
+                    </a-select-option>
                     <a-select-option value="SealPIR">
                       <span style="font-weight: 500">SealPIR</span>
-                      <span style="color: #999; margin-left: 8px">Label PIR（取多列值）</span>
+                      <span style="color: #999; margin-left: 8px">Label PIR（C++二进制，需Kuscia）</span>
                     </a-select-option>
                     <a-select-option value="APSI">
                       <span style="font-weight: 500">APSI</span>
-                      <span style="color: #999; margin-left: 8px">Keyword PIR（是否存在）</span>
+                      <span style="color: #999; margin-left: 8px">Keyword PIR（C++二进制，需Kuscia）</span>
                     </a-select-option>
                   </a-select>
                 </a-form-item>
@@ -1058,7 +1062,7 @@ const vflForm = reactive({
 const pirForm = reactive({
   taskName: '',
   nodeMode: 'RAY',
-  pirType: 'SealPIR',
+  pirType: 'KEYWORD_PIR_LABELED_PSI',
   serverNodeId: '',
   clientNodeId: '',
   inputPath: '/data/data.csv',

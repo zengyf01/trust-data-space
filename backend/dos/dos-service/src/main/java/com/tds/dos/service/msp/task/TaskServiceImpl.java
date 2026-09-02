@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +41,48 @@ public class TaskServiceImpl implements ITaskService {
 
     @Autowired
     private TbTaskMapper taskMapper;
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper stageLogMapper = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /**
+     * 追加一条阶段日志（每个 Executor 在关键节点调用）
+     *
+     * @param taskId   任务ID
+     * @param stage    阶段标识，如 "cluster" / "submit" / "execute"
+     * @param level    日志级别：info / warn / error
+     * @param message  日志消息
+     */
+    public void appendStageLog(String taskId, String stage, String level, String message) {
+        if (taskId == null || stage == null) return;
+        try {
+            TbTask task = taskMapper.selectById(taskId);
+            if (task == null) return;
+
+            List<Map<String, Object>> logs = new ArrayList<>();
+            if (task.getfStageLogs() != null && !task.getfStageLogs().isEmpty()) {
+                try {
+                    List<Map<String, Object>> existing = stageLogMapper.readValue(
+                        task.getfStageLogs(), new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
+                    if (existing != null) logs.addAll(existing);
+                } catch (Exception parseEx) {
+                    log.warn("解析 f_stage_logs 失败，将重置: {}", parseEx.getMessage());
+                }
+            }
+
+            Map<String, Object> entry = new HashMap<>();
+            entry.put("ts", LocalDateTime.now().toString());
+            entry.put("stage", stage);
+            entry.put("level", level == null ? "info" : level);
+            entry.put("msg", message == null ? "" : message);
+            logs.add(entry);
+
+            task.setfStageLogs(stageLogMapper.writeValueAsString(logs));
+            task.setfUpdateTime(LocalDateTime.now());
+            taskMapper.updateById(task);
+        } catch (Exception e) {
+            log.warn("追加阶段日志失败 taskId={}, stage={}: {}", taskId, stage, e.getMessage());
+        }
+    }
 
     @Autowired
     private TaskExecutorFactory taskExecutorFactory;

@@ -23,6 +23,7 @@ public class TbTask {
     private String fCode;
     private String fResult;
     private String fExecutionLog;
+    private String fStageLogs;
     private String fNodeMode;
     private String fCreator;
 
@@ -73,6 +74,9 @@ public class TbTask {
 
     public String getfExecutionLog() { return fExecutionLog; }
     public void setfExecutionLog(String fExecutionLog) { this.fExecutionLog = fExecutionLog; }
+
+    public String getfStageLogs() { return fStageLogs; }
+    public void setfStageLogs(String fStageLogs) { this.fStageLogs = fStageLogs; }
 
     public String getfNodeMode() { return fNodeMode; }
     public void setfNodeMode(String fNodeMode) { this.fNodeMode = fNodeMode; }

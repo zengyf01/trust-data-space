@@ -2,6 +2,9 @@ server:
   port: 8080
   servlet:
     context-path: /api/dos
+    encoding:
+      charset: UTF-8
+      force: true
 
 spring:
   application:
@@ -85,6 +88,31 @@ ray:
   # Ray Head 节点的 Ray 协议地址（用于 sf.init 连接）
   # 注意：节点动态注册后，真实地址从节点表的 f_ray_endpoint 字段获取
   address: ${RAY_ADDRESS:ray://ray-head:10001}
+
+# TDS 集成配置（用户中心登录、连接器隧道）
+# 关闭后 DOS 可完全脱离 TDS 独立运行，仅能使用本地 tb_user 表登录。
+tds:
+  integration:
+    # 总开关：false 时 TdsUserCenterClient / TdsConnectorClient 全部走本地降级逻辑
+    enabled: ${TDS_INTEGRATION_ENABLED:true}
+  api:
+    # 用户中心 / 组织机构等接口地址（带 /api/tds 前缀）
+    # 容器内端口为 8080（Spring Boot 内嵌 Tomcat），docker-compose 已通过 service_name:port 互通
+    url: ${TDS_API_URL:http://tds-api:8080/api/tds}
+    # 连接器与隧道接口地址（不带 /api/tds 前缀）
+    connector-url: ${TDS_CONNECTOR_URL:http://tds-api:8080}
+    # 调用超时（毫秒）
+    timeout-ms: ${TDS_API_TIMEOUT_MS:5000}
+    # 调用失败重试次数
+    max-retries: ${TDS_API_MAX_RETRIES:2}
+
+# 隐私计算任务调度参数
+# - pir.timeout-ms: APSI pir_setup 处理 ~1500 行数据约 8-9 分钟，30 分钟留余量
+# - poll-interval-ms: 3s 轮询一次作业状态
+privacy-compute:
+  pir:
+    timeout-ms: ${PRIVACY_PIR_TIMEOUT_MS:1800000}
+    poll-interval-ms: ${PRIVACY_PIR_POLL_INTERVAL_MS:3000}
 
 logging:
   level:

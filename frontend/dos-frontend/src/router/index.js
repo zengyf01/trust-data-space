@@ -36,6 +36,12 @@ const routes = [
     component: () => import('../views/PrivacyComputeCreate.vue'),
     meta: { requiresAuth: true }
   },
+  {
+    path: '/privacy/edit/:taskId',
+    name: 'PrivacyComputeEdit',
+    component: () => import('../views/PrivacyComputeEdit.vue'),
+    meta: { requiresAuth: true }
+  },
   // 数据服务
   {
     path: '/strategy',

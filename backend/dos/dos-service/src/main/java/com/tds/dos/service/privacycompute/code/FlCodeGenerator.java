@@ -145,9 +145,14 @@ public class FlCodeGenerator implements ICodeGenerator {
         // 主函数
         code.append("def main():\n");
         code.append("    train_accuracy = None\n");
+        code.append("    saved_model_path = None\n");
         code.append("    try:\n");
-        code.append("        # 规范化数据\n");
-        code.append("        normalized_data = {p: _normalize_csv(path) for p, path in DATA_PATH.items()}\n");
+        code.append("        # 本方数据前置校验\n");
+        code.append("        own_data_path = DATA_PATH[SELF_PARTY]\n");
+        code.append("        if not os.path.isfile(own_data_path):\n");
+        code.append("            raise FileNotFoundError('本方数据文件不存在: ' + own_data_path)\n\n");
+        code.append("        # 规范化数据 - HFL 各方只读本方数据文件，对端路径仅作记录\n");
+        code.append("        normalized_data = {SELF_PARTY: _normalize_csv(DATA_PATH[SELF_PARTY])}\n");
         code.append("        print('Data normalized: ' + json.dumps(normalized_data, ensure_ascii=False), flush=True)\n\n");
         code.append("        # 读取本地数据（横向联邦：各方拥有相同样本ID的不同数据）\n");
         code.append("        import pandas as pd\n");
@@ -158,8 +163,17 @@ public class FlCodeGenerator implements ICodeGenerator {
         code.append("        import numpy as np\n\n");
         code.append("        local_df = pd.read_csv(normalized_data[SELF_PARTY])\n");
         code.append("        print('Local data shape: ' + str(local_df.shape), flush=True)\n\n");
+        code.append("        # 校验标签列存在\n");
+        code.append("        if LABEL_COLUMN not in local_df.columns:\n");
+        code.append("            raise ValueError('标签列不存在: ' + LABEL_COLUMN + ' in ' + str(list(local_df.columns)))\n\n");
         code.append("        # 解析特征列\n");
         code.append("        feature_cols = [c.strip() for c in FEATURE_COLUMNS.split(',')]\n");
+        code.append("        # 过滤掉数据中不存在的特征列, 避免 KeyError\n");
+        code.append("        missing = [c for c in feature_cols if c not in local_df.columns]\n");
+        code.append("        if missing:\n");
+        code.append("            raise ValueError('指定的特征列在数据中不存在: ' + str(missing) + ', 可用列: ' + str(list(local_df.columns)))\n");
+        code.append("        if not feature_cols:\n");
+        code.append("            raise ValueError('featureColumns 解析后为空')\n\n");
         code.append("        X_raw = local_df[feature_cols]\n");
         code.append("        y = local_df[LABEL_COLUMN].values\n\n");
         code.append("        # 自动区分数值列和类别列\n");
@@ -189,25 +203,51 @@ public class FlCodeGenerator implements ICodeGenerator {
         code.append("            label_encoder = LabelEncoder()\n");
         code.append("            y = label_encoder.fit_transform(y)\n");
         code.append("            print('Labels encoded: ' + str(label_encoder.classes_), flush=True)\n\n");
-        code.append("        # 训练逻辑回归模型\n");
-        code.append("        print('Starting federated training...', flush=True)\n");
-        code.append("        model = LogisticRegression(max_iter=200, solver='lbfgs')\n");
+        code.append("        # 根据 modelType 训练不同模型；epochs/learningRate/batchSize 三种模型都用得到\n");
+        code.append("        print('Starting federated training (model=' + MODEL_TYPE + ', epochs=' + str(EPOCHS) + ', batchSize=' + str(BATCH_SIZE) + ', learningRate=' + str(LEARNING_RATE) + ')', flush=True)\n");
+        code.append("        if MODEL_TYPE == 'NN':\n");
+        code.append("            from sklearn.neural_network import MLPClassifier\n");
+        code.append("            model = MLPClassifier(\n");
+        code.append("                hidden_layer_sizes=(64, 32),\n");
+        code.append("                max_iter=EPOCHS,\n");
+        code.append("                batch_size=min(BATCH_SIZE, max(1, X_processed.shape[0])),\n");
+        code.append("                learning_rate_init=LEARNING_RATE,\n");
+        code.append("                random_state=42,\n");
+        code.append("                early_stopping=False,\n");
+        code.append("            )\n");
+        code.append("        elif MODEL_TYPE == 'XGB':\n");
+        code.append("            from sklearn.ensemble import GradientBoostingClassifier\n");
+        code.append("            # GradientBoostingClassifier 没有 batch 概念，n_estimators 与 epochs 含义接近\n");
+        code.append("            model = GradientBoostingClassifier(\n");
+        code.append("                n_estimators=max(1, EPOCHS),\n");
+        code.append("                learning_rate=LEARNING_RATE,\n");
+        code.append("                random_state=42,\n");
+        code.append("            )\n");
+        code.append("        else:\n");
+        code.append("            # LR (默认)；LogisticRegression 没有 batch/epoch/lr 概念，max_iter 仅作为迭代上限\n");
+        code.append("            model = LogisticRegression(max_iter=max(50, EPOCHS * 5), solver='lbfgs')\n");
         code.append("        model.fit(X_processed, y)\n");
         code.append("        train_accuracy = float(model.score(X_processed, y))\n");
         code.append("        print('Training completed. Accuracy: ' + str(train_accuracy), flush=True)\n\n");
 
         // 根据交付模式决定如何保存模型
+        // 用 saved_model_path 记录实际保存的路径, 让最后构建 result 时正确写回 (避免 ALL_PARTIES 模式下载错路径)
         if (DELIVERY_AGGREGATOR_ONLY.equals(deliveryMode)) {
             code.append("        # 仅 Aggregator 保存模型\n");
+            code.append("        saved_model_path = None\n");
             code.append("        if SELF_PARTY == 'alice':\n");
             code.append("            import joblib\n");
             code.append("            joblib.dump(model, MODEL_PATH)\n");
+            code.append("            saved_model_path = MODEL_PATH\n");
             code.append("            print('Model saved to: ' + MODEL_PATH, flush=True)\n");
+            code.append("        else:\n");
+            code.append("            print('Bob 在 AGGREGATOR_ONLY 模式下不保存本地模型', flush=True)\n");
         } else {
             code.append("        # 各方都保存本地模型\n");
             code.append("        import joblib\n");
             code.append("        local_path = MODEL_PATH.replace('.pkl', '_' + SELF_PARTY + '.pkl')\n");
             code.append("        joblib.dump(model, local_path)\n");
+            code.append("        saved_model_path = local_path\n");
             code.append("        print('Local model saved to: ' + local_path, flush=True)\n");
         }
 
@@ -221,7 +261,7 @@ public class FlCodeGenerator implements ICodeGenerator {
         code.append("            \"message\": str(exc),\n");
         code.append("        }, ensure_ascii=False, default=str), flush=True)\n");
         code.append("        sys.exit(1)\n\n");
-        code.append("    # 构建结果（AGGREGATOR_ONLY模式下Bob方不返回modelPath）\n");
+        code.append("    # 构建结果（AGGREGATOR_ONLY 模式下 Bob 方不返回 modelPath）\n");
         code.append("    result_info = {\n");
         code.append("        \"taskId\": TASK_ID,\n");
         code.append("        \"party\": SELF_PARTY,\n");
@@ -231,7 +271,7 @@ public class FlCodeGenerator implements ICodeGenerator {
         code.append("        \"trainAccuracy\": train_accuracy,\n");
         code.append("    }\n");
         code.append("    if DELIVERY_MODE != 'AGGREGATOR_ONLY' or SELF_PARTY == 'alice':\n");
-        code.append("        result_info['modelPath'] = MODEL_PATH\n");
+        code.append("        result_info['modelPath'] = saved_model_path\n");
         code.append("    print(").append(py(RESULT_PREFIX)).append(" + json.dumps(result_info, ensure_ascii=False, default=str), flush=True)\n\n");
 
         code.append("if __name__ == \"__main__\":\n");

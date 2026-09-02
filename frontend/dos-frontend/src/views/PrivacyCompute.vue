@@ -3,12 +3,27 @@
     <a-card title="隐私计算任务列表">
       <template #extra>
         <a-space>
-          <a-input-search v-model:value="searchKey" placeholder="搜索任务ID" style="width: 200px" @search="handleSearchTask" />
+          <a-select v-model:value="filterStatus" placeholder="状态筛选" allow-clear style="width: 120px" @change="handleFilterChange">
+            <a-select-option :value="1">已创建</a-select-option>
+            <a-select-option :value="2">待执行</a-select-option>
+            <a-select-option :value="3">运行中</a-select-option>
+            <a-select-option :value="4">已完成</a-select-option>
+            <a-select-option :value="5">失败</a-select-option>
+            <a-select-option :value="6">已取消</a-select-option>
+          </a-select>
+          <a-select v-model:value="filterType" placeholder="类型筛选" allow-clear style="width: 140px" @change="handleFilterChange">
+            <a-select-option :value="1">隐私求交(PSI)</a-select-option>
+            <a-select-option :value="3">横向联邦</a-select-option>
+            <a-select-option :value="5">纵向联邦</a-select-option>
+            <a-select-option :value="8">隐匿查询(PIR)</a-select-option>
+          </a-select>
+          <a-input-search v-model:value="searchKey" placeholder="搜索任务ID/名称" style="width: 200px" @search="handleSearchTask" />
           <a-button type="primary" @click="handleCreate">新增</a-button>
           <a-button @click="handleRefreshTasks">刷新</a-button>
+          <a-button type="danger" :disabled="selectedRowKeys.length === 0" @click="handleBatchDelete">批量删除</a-button>
         </a-space>
       </template>
-      <a-table :columns="taskColumns" :data-source="tasks" :loading="tasksLoading" :pagination="taskPagination">
+      <a-table :columns="taskColumns" :data-source="tasks" :loading="tasksLoading" :pagination="taskPagination" :row-selection="{ selectedRowKeys, onChange: onSelectChange }" row-key="taskId" @change="handleTableChange">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
             <a-tag :color="getTaskStatusColor(record.status)">
@@ -21,7 +36,8 @@
           <template v-else-if="column.key === 'action'">
             <a-space>
               <a-button size="small" @click="handleTaskDetail(record)">详情</a-button>
-              <a-button size="small" type="primary" @click="handleExecuteTask(record)" v-if="record.status === 1" :loading="executingTaskId === record.taskId">
+              <a-button size="small" @click="handleEditTask(record)" v-if="record.status === 1 || record.status === 2">编辑</a-button>
+              <a-button size="small" type="primary" @click="handleExecuteTask(record)" v-if="record.status === 1 || record.status === 2" :loading="executingTaskId === record.taskId">
                 {{ executingTaskId === record.taskId ? '执行中...' : '执行' }}
               </a-button>
               <a-button size="small" @click="handleQueryTaskStatus(record)" v-if="[2, 3].includes(record.status)">查询状态</a-button>
@@ -35,86 +51,321 @@
     </a-card>
 
     <!-- 任务详情弹窗 -->
-    <a-modal v-model:open="taskDetailVisible" title="任务详情" :footer="null" width="1000px">
+    <a-modal
+      v-model:open="taskDetailVisible"
+      :footer="null"
+      width="800px"
+      :destroy-on-close="true"
+      class="task-detail-modal"
+    >
+      <template #title>
+        <span class="detail-title-name">{{ currentTask?.name || '任务详情' }}</span>
+      </template>
+
       <a-tabs v-if="currentTask" v-model:activeKey="detailActiveTab">
-        <!-- 基本信息页签（已合并任务参数） -->
-        <a-tab-pane key="basic" tab="基本信息">
-          <!-- 公共字段区 -->
-          <a-descriptions :column="2" size="small" bordered title="基本信息" :labelStyle="{ width: '92px', justifyContent: 'flex-end' }">
-            <a-descriptions-item label="任务ID" :span="2">
-              <a-typography-paragraph copyable style="margin: 0">{{ currentTask.taskId }}</a-typography-paragraph>
-            </a-descriptions-item>
-            <a-descriptions-item label="任务编号">{{ currentTask.taskCode || '-' }}</a-descriptions-item>
-            <a-descriptions-item label="任务名称">{{ currentTask.name || '-' }}</a-descriptions-item>
-            <a-descriptions-item label="任务类型">
-              <a-tag>{{ getTaskTypeText(currentTask.type) }}</a-tag>
-            </a-descriptions-item>
-            <a-descriptions-item label="状态">
-              <a-tag :color="getTaskStatusColor(currentTask.status)">{{ getTaskStatusText(currentTask.status) }}</a-tag>
-            </a-descriptions-item>
-            <a-descriptions-item label="创建人">{{ currentTask.creator || '-' }}</a-descriptions-item>
-            <a-descriptions-item label="创建时间">{{ currentTask.createTime || '-' }}</a-descriptions-item>
-            <a-descriptions-item label="算法">{{ currentTask.algorithm || '-' }}</a-descriptions-item>
-            <a-descriptions-item label="节点模式">{{ currentTask.nodeMode || 'RAY' }}</a-descriptions-item>
-            <a-descriptions-item label="描述" :span="2">{{ currentTask.description || '-' }}</a-descriptions-item>
-          </a-descriptions>
+        <!-- 基本信息页签：卡片式布局 -->
+        <a-tab-pane key="basic" tab="基本信息" force-render>
+          <!-- 顶部状态条 -->
+          <div class="detail-summary-bar">
+            <div class="summary-tags">
+              <a-tag :color="getTaskStatusColor(currentTask.status)" class="summary-tag-lg">
+                {{ getTaskStatusText(currentTask.status) }}
+              </a-tag>
+              <a-tag color="blue" class="summary-tag-lg">{{ getTaskTypeText(currentTask.type) }}</a-tag>
+              <a-tag v-if="taskParams.nodeMode" color="purple" class="summary-tag-lg">{{ taskParams.nodeMode }}</a-tag>
+            </div>
+            <div class="summary-meta">
+              <span v-if="currentTask.createTime">{{ currentTask.createTime }}</span>
+            </div>
+          </div>
 
-          <!-- 任务参数区 -->
-          <div v-if="taskParams && Object.keys(taskParams).length > 0" class="task-params-section" style="margin-top: 16px">
-            <h4 class="section-subtitle">📋 任务参数</h4>
+          <!-- ============ PSI / FL / VFL ============ -->
+          <template v-if="[1, 3, 5].includes(currentTask.type)">
+            <!-- 基础信息卡片 -->
+            <div class="detail-section-card">
+              <div class="detail-section-header">
+                <span class="detail-section-title">基础信息</span>
+              </div>
+              <div class="detail-section-body">
+                <div class="field-grid">
+                  <div v-if="currentTask.type === 1" class="field-cell">
+                    <div class="field-label">关联键列</div>
+                    <div class="field-value">
+                      <code class="code-pill">{{ taskParams.keyColumn || '-' }}</code>
+                    </div>
+                  </div>
+                  <div v-if="currentTask.type === 3" class="field-cell">
+                    <div class="field-label">标签列</div>
+                    <div class="field-value">
+                      <code class="code-pill">{{ taskParams.labelColumn || '-' }}</code>
+                    </div>
+                  </div>
+                  <div v-if="currentTask.type === 5" class="field-cell">
+                    <div class="field-label">样本 ID 列</div>
+                    <div class="field-value">
+                      <code class="code-pill">{{ taskParams.idColumn || '-' }}</code>
+                    </div>
+                  </div>
+                  <div v-if="currentTask.type === 5" class="field-cell">
+                    <div class="field-label">标签列</div>
+                    <div class="field-value">
+                      <code class="code-pill">{{ taskParams.labelColumn || '-' }}</code>
+                    </div>
+                  </div>
+                  <div v-if="currentTask.type === 3" class="field-cell">
+                    <div class="field-label">模型类型</div>
+                    <div class="field-value">
+                      <span class="value-text">{{ taskParams.modelType ? formatFlModel(taskParams.modelType) : '-' }}</span>
+                    </div>
+                  </div>
+                  <div v-if="currentTask.type === 5" class="field-cell">
+                    <div class="field-label">标签拥有方</div>
+                    <div class="field-value">
+                      <a-tag v-if="taskParams.labelOwner === 'alice'" color="blue" class="value-tag">参与方 1</a-tag>
+                      <a-tag v-else-if="taskParams.labelOwner === 'bob'" color="purple" class="value-tag">参与方 2</a-tag>
+                      <span v-else class="value-text">-</span>
+                    </div>
+                  </div>
+                  <div v-if="currentTask.type === 3" class="field-cell field-cell-wide">
+                    <div class="field-label">特征列</div>
+                    <div class="field-value">
+                      <a-tag v-for="col in splitFeatures(taskParams.featureColumns)" :key="col" color="blue" class="value-tag">
+                        {{ col }}
+                      </a-tag>
+                      <span v-if="!taskParams.featureColumns || (Array.isArray(taskParams.featureColumns) ? taskParams.featureColumns.length === 0 : !taskParams.featureColumns)" class="value-text">-</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
 
-            <!-- 基础参数（公共字段） -->
-            <a-descriptions
-              v-if="getParamGroup('basic').length > 0"
-              :column="2"
-              size="small"
-              bordered
-              title="基础参数"
-              :labelStyle="{ width: '120px', justifyContent: 'flex-end' }"
-              style="margin-top: 8px"
-            >
-              <a-descriptions-item v-for="item in getParamGroup('basic')" :key="item.key" :label="item.label">
-                {{ item.value || '-' }}
-              </a-descriptions-item>
-            </a-descriptions>
+            <!-- 参与方配置卡片 -->
+            <div class="detail-section-card">
+              <div class="detail-section-header">
+                <span class="detail-section-title">参与方配置</span>
+              </div>
+              <div class="detail-section-body">
+                <div class="party-grid">
+                  <!-- 参与方1 -->
+                  <div class="party-card-new party-card-a-new">
+                    <div class="party-card-header">
+                      <span class="party-card-icon">A</span>
+                      <span class="party-card-name">参与方 1</span>
+                      <span class="party-card-role">数据提供方</span>
+                    </div>
+                    <div class="party-card-body">
+                      <div class="field-cell">
+                        <div class="field-label">节点</div>
+                        <div class="field-value">
+                          <span class="value-text">{{ formatNodeName(taskParams.partyANodeId) }}</span>
+                        </div>
+                      </div>
+                      <div class="field-cell">
+                        <div class="field-label">数据路径</div>
+                        <div class="field-value">
+                          <code class="code-pill">{{ taskParams.partyADataPath || '-' }}</code>
+                        </div>
+                      </div>
+                      <div v-if="currentTask.type === 5" class="field-cell">
+                        <div class="field-label">特征列</div>
+                        <div class="field-value">
+                          <a-tag v-for="col in splitFeatures(taskParams.partyAFeatureColumns)" :key="col" color="blue" class="value-tag">
+                            {{ col }}
+                          </a-tag>
+                          <span v-if="!taskParams.partyAFeatureColumns || (Array.isArray(taskParams.partyAFeatureColumns) ? taskParams.partyAFeatureColumns.length === 0 : !taskParams.partyAFeatureColumns)" class="value-text">-</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <!-- 参与方2 -->
+                  <div class="party-card-new party-card-b-new">
+                    <div class="party-card-header">
+                      <span class="party-card-icon">B</span>
+                      <span class="party-card-name">参与方 2</span>
+                      <span class="party-card-role">数据提供方</span>
+                    </div>
+                    <div class="party-card-body">
+                      <div class="field-cell">
+                        <div class="field-label">节点</div>
+                        <div class="field-value">
+                          <span class="value-text">{{ formatNodeName(taskParams.partyBNodeId) }}</span>
+                        </div>
+                      </div>
+                      <div class="field-cell">
+                        <div class="field-label">数据路径</div>
+                        <div class="field-value">
+                          <code class="code-pill">{{ taskParams.partyBDataPath || '-' }}</code>
+                        </div>
+                      </div>
+                      <div v-if="currentTask.type === 5" class="field-cell">
+                        <div class="field-label">特征列</div>
+                        <div class="field-value">
+                          <a-tag v-for="col in splitFeatures(taskParams.partyBFeatureColumns)" :key="col" color="purple" class="value-tag">
+                            {{ col }}
+                          </a-tag>
+                          <span v-if="!taskParams.partyBFeatureColumns || (Array.isArray(taskParams.partyBFeatureColumns) ? taskParams.partyBFeatureColumns.length === 0 : !taskParams.partyBFeatureColumns)" class="value-text">-</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
 
-            <!-- 服务端参数（PIR） -->
-            <a-card
-              v-if="getParamGroup('server').length > 0"
-              size="small"
-              class="party-card party-card-server"
-              style="margin-top: 16px"
-            >
-              <template #title>
-                <span class="party-icon">🗄️</span>
-                <span>服务端参数</span>
-              </template>
-              <a-descriptions :column="2" size="small" :colon="false" :labelStyle="{ width: '110px', justifyContent: 'flex-end' }">
-                <a-descriptions-item v-for="item in getParamGroup('server')" :key="item.key" :label="item.label">
-                  <code v-if="isCodeLike(item.value)">{{ item.value || '-' }}</code>
-                  <span v-else>{{ item.value || '-' }}</span>
-                </a-descriptions-item>
-              </a-descriptions>
-            </a-card>
+            <!-- 计算配置卡片 -->
+            <div class="detail-section-card">
+              <div class="detail-section-header">
+                <span class="detail-section-title">计算配置</span>
+              </div>
+              <div class="detail-section-body">
+                <div class="field-grid">
+                  <template v-if="currentTask.type === 1">
+                    <div class="field-cell">
+                      <div class="field-label">协议类型</div>
+                      <div class="field-value">
+                        <a-tag color="cyan" class="value-tag-lg">{{ taskParams.protocol || 'ECPSI' }}</a-tag>
+                      </div>
+                    </div>
+                    <div class="field-cell">
+                      <div class="field-label">结果类型</div>
+                      <div class="field-value">
+                        <a-tag color="blue" class="value-tag-lg">{{ taskParams.resultType === 'INTERSECTION' ? '交集' : taskParams.resultType === 'UNION' ? '并集' : (taskParams.resultType || '-') }}</a-tag>
+                      </div>
+                    </div>
+                  </template>
+                  <template v-if="currentTask.type === 3">
+                    <div class="field-cell">
+                      <div class="field-label">训练轮次</div>
+                      <div class="field-value"><span class="value-num">{{ taskParams.epochs ?? '-' }}</span></div>
+                    </div>
+                    <div class="field-cell">
+                      <div class="field-label">批量大小</div>
+                      <div class="field-value"><span class="value-num">{{ taskParams.batchSize ?? '-' }}</span></div>
+                    </div>
+                    <div class="field-cell">
+                      <div class="field-label">学习率</div>
+                      <div class="field-value"><span class="value-num">{{ taskParams.learningRate ?? '-' }}</span></div>
+                    </div>
+                    <div class="field-cell">
+                      <div class="field-label">交付模式</div>
+                      <div class="field-value">
+                        <span class="value-text">{{ taskParams.deliveryMode === 'AGGREGATOR_ONLY' ? '聚合方保存模型' : taskParams.deliveryMode === 'ALL_PARTIES' ? '各方保存本地模型' : (taskParams.deliveryMode || '-') }}</span>
+                      </div>
+                    </div>
+                  </template>
+                  <template v-if="[1, 3, 5].includes(currentTask.type)">
+                    <div class="field-cell">
+                      <div class="field-label">节点模式</div>
+                      <div class="field-value">
+                        <a-tag color="purple" class="value-tag-lg">{{ taskParams.nodeMode || 'RAY' }}</a-tag>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </template>
 
-            <!-- 客户端参数（PIR） -->
-            <a-card
-              v-if="getParamGroup('client').length > 0"
-              size="small"
-              class="party-card party-card-client"
-              style="margin-top: 16px"
-            >
-              <template #title>
-                <span class="party-icon">🔍</span>
-                <span>客户端参数</span>
-              </template>
-              <a-descriptions :column="2" size="small" :colon="false" :labelStyle="{ width: '110px', justifyContent: 'flex-end' }">
-                <a-descriptions-item v-for="item in getParamGroup('client')" :key="item.key" :label="item.label">
-                  <code v-if="isCodeLike(item.value)">{{ item.value || '-' }}</code>
-                  <span v-else>{{ item.value || '-' }}</span>
-                </a-descriptions-item>
-              </a-descriptions>
-            </a-card>
+          <!-- ============ PIR ============ -->
+          <template v-if="currentTask.type === 8">
+            <!-- 基础信息卡片 -->
+            <div class="detail-section-card">
+              <div class="detail-section-header">
+                <span class="detail-section-title">基础信息</span>
+              </div>
+              <div class="detail-section-body">
+                <div class="field-grid">
+                  <div class="field-cell">
+                    <div class="field-label">PIR 协议</div>
+                    <div class="field-value">
+                      <a-tag color="cyan" class="value-tag-lg">{{ formatPirType(taskParams.pirType) }}</a-tag>
+                    </div>
+                  </div>
+                  <div class="field-cell">
+                    <div class="field-label">节点模式</div>
+                    <div class="field-value">
+                      <a-tag color="purple" class="value-tag-lg">{{ taskParams.nodeMode || 'RAY' }}</a-tag>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 参与方配置卡片 -->
+            <div class="detail-section-card">
+              <div class="detail-section-header">
+                <span class="detail-section-title">参与方配置</span>
+              </div>
+              <div class="detail-section-body">
+                <div class="party-grid">
+                  <!-- 服务端 -->
+                  <div class="party-card-new party-card-server-new">
+                    <div class="party-card-header">
+                      <span class="party-card-icon">S</span>
+                      <span class="party-card-name">服务端</span>
+                      <span class="party-card-role">数据提供方</span>
+                    </div>
+                    <div class="party-card-body">
+                      <div class="field-cell">
+                        <div class="field-label">节点</div>
+                        <div class="field-value">
+                          <span class="value-text">{{ formatNodeName(taskParams.serverNodeId) }}</span>
+                        </div>
+                      </div>
+                      <div class="field-cell">
+                        <div class="field-label">数据路径</div>
+                        <div class="field-value">
+                          <code class="code-pill">{{ taskParams.inputPath || '-' }}</code>
+                        </div>
+                      </div>
+                      <div class="field-cell">
+                        <div class="field-label">键列</div>
+                        <div class="field-value">
+                          <code class="code-pill">{{ taskParams.keyColumn || '-' }}</code>
+                        </div>
+                      </div>
+                      <div v-if="taskParams.labelColumns" class="field-cell">
+                        <div class="field-label">返回列</div>
+                        <div class="field-value">
+                          <a-tag v-for="col in (taskParams.labelColumns || '').split(',').filter(s => s.trim())" :key="col" color="cyan" class="value-tag">
+                            {{ col.trim() }}
+                          </a-tag>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <!-- 客户端 -->
+                  <div class="party-card-new party-card-client-new">
+                    <div class="party-card-header">
+                      <span class="party-card-icon">C</span>
+                      <span class="party-card-name">客户端</span>
+                      <span class="party-card-role">查询方</span>
+                    </div>
+                    <div class="party-card-body">
+                      <div class="field-cell">
+                        <div class="field-label">节点</div>
+                        <div class="field-value">
+                          <span class="value-text">{{ formatNodeName(taskParams.clientNodeId) }}</span>
+                        </div>
+                      </div>
+                      <div class="field-cell">
+                        <div class="field-label">查询值</div>
+                        <div class="field-value">
+                          <code class="code-pill code-pill-highlight">{{ taskParams.queryValue || '-' }}</code>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- 底部系统字段 -->
+          <div class="detail-system-meta">
+            <span v-if="currentTask.taskCode"><span class="meta-label">编号</span><code>{{ currentTask.taskCode }}</code></span>
+            <span v-if="currentTask.creator"><span class="meta-label">创建人</span>{{ currentTask.creator }}</span>
+            <span v-if="currentTask.updateTime"><span class="meta-label">更新</span>{{ currentTask.updateTime }}</span>
           </div>
         </a-tab-pane>
 
@@ -142,120 +393,73 @@
           </template>
         </a-tab-pane>
 
-        <!-- 执行结果页签 -->
-        <a-tab-pane key="result" tab="执行结果">
-          <template v-if="currentTask.status === 4">
-            <a-empty v-if="!parsedResult" description="暂无执行结果" />
-            <template v-else-if="isPsiResult">
-              <!-- PSI 结果展示 -->
-              <a-descriptions :column="2" size="small" bordered :labelStyle="{ width: '120px', justifyContent: 'flex-end' }">
-                <a-descriptions-item label="协议">{{ parsedResult.protocol || 'ECPSI' }}</a-descriptions-item>
-                <a-descriptions-item label="Ray Head">{{ parsedResult.ray_head_url || '-' }}</a-descriptions-item>
-                <a-descriptions-item label="Job ID" :span="2">
-                  <a-typography-paragraph copyable style="margin: 0">{{ parsedResult.job_id || '-' }}</a-typography-paragraph>
-                </a-descriptions-item>
-                <a-descriptions-item label="参与方1数据量">{{ parsedResult.party_a_count || 0 }}</a-descriptions-item>
-                <a-descriptions-item label="参与方2数据量">{{ parsedResult.party_b_count || 0 }}</a-descriptions-item>
-                <a-descriptions-item label="交集数量" :span="2">
-                  <a-badge :count="parsedResult.intersection_count || 0" :number-style="{backgroundColor: '#52c41a'}" />
-                </a-descriptions-item>
-                <a-descriptions-item label="交集样例" :span="2">
-                  <a-tag v-for="id in (parsedResult.sample_result || [])" :key="id" style="margin: 2px">{{ id }}</a-tag>
-                  <span v-if="!parsedResult.sample_result || parsedResult.sample_result.length === 0">无</span>
-                </a-descriptions-item>
-                <a-descriptions-item label="执行消息" :span="2">{{ parsedResult.message || '-' }}</a-descriptions-item>
-                <a-descriptions-item label="结果下载" :span="2">
-                  <a-button type="primary" @click="handleDownloadResult('alice')" v-if="parsedResult.output_path?.alice">
-                    <template #icon><DownloadOutlined /></template>
-                    下载结果
-                  </a-button>
-                  <a-tag v-else color="warning">无可用结果</a-tag>
-                </a-descriptions-item>
-              </a-descriptions>
-            </template>
-            <template v-else-if="isFlResult">
-              <!-- FL/VFL 结果展示 -->
-              <a-descriptions :column="2" size="small" bordered :labelStyle="{ width: '120px', justifyContent: 'flex-end' }">
-                <a-descriptions-item label="Ray Head">{{ parsedResult.ray_head_url || '-' }}</a-descriptions-item>
-                <a-descriptions-item label="交付模式">{{ parsedResult.deliveryMode || '-' }}</a-descriptions-item>
-                <a-descriptions-item label="执行消息" :span="2">{{ parsedResult.message || '-' }}</a-descriptions-item>
-              </a-descriptions>
-              <a-divider>各方结果</a-divider>
-              <a-row :gutter="16">
-                <a-col :span="12" v-if="parsedResult.party_alice">
-                  <a-card title="Alice 方" size="small">
-                    <a-descriptions :column="1" size="small" :labelStyle="{ width: '88px', justifyContent: 'flex-end' }">
-                      <a-descriptions-item label="状态">
-                        <a-tag :color="parsedResult.party_alice.status === 'SUCCEEDED' ? 'green' : 'red'">
-                          {{ parsedResult.party_alice.status }}
-                        </a-tag>
-                      </a-descriptions-item>
-                      <a-descriptions-item label="训练准确率">
-                        {{ parsedResult.party_alice.trainAccuracy != null ? parsedResult.party_alice.trainAccuracy.toFixed(4) : '-' }}
-                      </a-descriptions-item>
-                      <a-descriptions-item label="模型路径">{{ parsedResult.party_alice.modelPath || '-' }}</a-descriptions-item>
-                      <a-descriptions-item label="模型下载">
-                        <a-button type="primary" size="small" @click="handleDownloadModel('alice')" v-if="parsedResult.party_alice.modelPath">
-                          <template #icon><DownloadOutlined /></template>
-                          下载模型
-                        </a-button>
-                        <a-tag v-else color="warning">无模型</a-tag>
-                      </a-descriptions-item>
-                    </a-descriptions>
-                  </a-card>
-                </a-col>
-                <a-col :span="12" v-if="parsedResult.party_bob && parsedResult.deliveryMode === 'ALL_PARTIES'">
-                  <a-card title="Bob 方" size="small">
-                    <a-descriptions :column="1" size="small" :labelStyle="{ width: '88px', justifyContent: 'flex-end' }">
-                      <a-descriptions-item label="状态">
-                        <a-tag :color="parsedResult.party_bob.status === 'SUCCEEDED' ? 'green' : 'red'">
-                          {{ parsedResult.party_bob.status }}
-                        </a-tag>
-                      </a-descriptions-item>
-                      <a-descriptions-item label="训练准确率">
-                        {{ parsedResult.party_bob.trainAccuracy != null ? parsedResult.party_bob.trainAccuracy.toFixed(4) : '-' }}
-                      </a-descriptions-item>
-                      <a-descriptions-item label="模型路径">{{ parsedResult.party_bob.modelPath || '-' }}</a-descriptions-item>
-                      <a-descriptions-item label="模型下载">
-                        <a-button type="primary" size="small" @click="handleDownloadModel('bob')" v-if="parsedResult.party_bob.modelPath">
-                          <template #icon><DownloadOutlined /></template>
-                          下载模型
-                        </a-button>
-                        <a-tag v-else color="warning">无模型</a-tag>
-                      </a-descriptions-item>
-                    </a-descriptions>
-                  </a-card>
-                </a-col>
-              </a-row>
-              <a-alert v-if="parsedResult.deliveryMode === 'AGGREGATOR_ONLY'" message="聚合模式：仅 Alice 方保存聚合模型" type="info" show-icon style="margin-top: 16px" />
-            </template>
-            <a-descriptions v-else :column="2" size="small" bordered :labelStyle="{ width: '120px', justifyContent: 'flex-end' }">
-              <a-descriptions-item label="执行消息" :span="2">{{ parsedResult.message || '-' }}</a-descriptions-item>
-            </a-descriptions>
-          </template>
-          <a-result v-else-if="currentTask.status === 5" status="error" title="任务执行失败" :subTitle="parsedResult?.message || '任务执行失败'" />
-          <a-result v-else-if="currentTask.status === 6" status="warning" title="任务已取消" />
-          <a-result v-else status="info" title="任务尚未执行" subTitle="请先执行任务后查看结果" />
-        </a-tab-pane>
+        <!-- 执行日志页签：阶段时间线 -->
+        <a-tab-pane key="logs" tab="执行日志" force-render>
+          <!-- 摘要条 -->
+          <div class="logs-summary-bar">
+            <a-tag :color="getTaskStatusColor(currentTask.status)">
+              {{ getTaskStatusText(currentTask.status) }}
+            </a-tag>
+            <span class="logs-summary-text">
+              共 {{ executionStages.length }} 个阶段，已完成 {{ completedStageCount }} 个
+              <template v-if="currentTask.status === 3">
+                <a-spin size="small" style="margin-left: 6px" />
+                <span style="margin-left: 4px; color: #1677ff">执行中…</span>
+              </template>
+            </span>
+          </div>
 
-        <!-- 执行日志页签 -->
-        <a-tab-pane key="logs" tab="执行日志">
-          <template v-if="currentTask.status === 4 || currentTask.status === 5">
-            <a-spin v-if="loadingLogs" tip="加载日志中..." />
-            <template v-else>
-              <a-empty v-if="!taskLogs" description="暂无执行日志" />
-              <div v-else>
-                <a-space style="margin-bottom: 12px">
-                  <a-button type="primary" @click="handleCopyLogs">
-                    <template #icon><CopyOutlined /></template>
-                    复制日志
-                  </a-button>
-                </a-space>
-                <pre style="max-height: 500px; overflow-y: auto; background: #1e1e1e; color: #d4d4d4; padding: 12px; border-radius: 4px; white-space: pre-wrap; word-break: break-all;">{{ taskLogs }}</pre>
+          <!-- 阶段时间线 -->
+          <a-timeline class="exec-stages-timeline">
+            <a-timeline-item
+              v-for="stage in executionStages"
+              :key="stage.key"
+              :color="stage.color"
+            >
+              <template #dot>
+                <span class="stage-dot" :class="`stage-dot-${stage.state}`">
+                  {{ stage.icon }}
+                </span>
+              </template>
+              <div class="stage-row">
+                <div class="stage-title">
+                  <span class="stage-name">{{ stage.title }}</span>
+                  <a-tag v-if="stage.tag" :color="stage.tagColor" class="stage-tag">{{ stage.tag }}</a-tag>
+                </div>
+                <div class="stage-detail">
+                  <template v-if="stage.details && stage.details.length > 0">
+                    <div v-for="d in stage.details" :key="d.label" class="stage-detail-item">
+                      <span class="stage-detail-label">{{ d.label }}</span>
+                      <span class="stage-detail-value">
+                        <code v-if="d.code">{{ d.value }}</code>
+                        <span v-else>{{ d.value }}</span>
+                      </span>
+                    </div>
+                  </template>
+                  <span v-else-if="!stage.completed" class="stage-empty">等待中</span>
+                </div>
+                <!-- 阶段日志条目 -->
+                <div v-if="stage.logEntries && stage.logEntries.length > 0" class="stage-logs">
+                  <div class="stage-logs-title">
+                    <span class="logs-icon">▸</span>执行日志（{{ stage.logEntries.length }} 条）
+                  </div>
+                  <div class="stage-logs-list">
+                    <div v-for="(entry, idx) in stage.logEntries" :key="idx" class="stage-log-entry" :class="`stage-log-${entry.level}`">
+                      <span class="stage-log-ts">{{ entry.ts }}</span>
+                      <span class="stage-log-msg">{{ entry.msg }}</span>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </template>
-          </template>
-          <a-result v-else status="info" title="暂无日志" subTitle="任务执行完成后可查看日志" />
+            </a-timeline-item>
+          </a-timeline>
+
+          <!-- 原始日志折叠区 -->
+          <a-collapse v-if="taskLogs" :bordered="false" ghost style="margin-top: 12px">
+            <a-collapse-panel key="raw" header="查看原始日志">
+              <pre class="raw-log-pre">{{ taskLogs }}</pre>
+            </a-collapse-panel>
+          </a-collapse>
         </a-tab-pane>
       </a-tabs>
     </a-modal>
@@ -276,6 +480,8 @@ const route = useRoute()
 const tasksLoading = ref(false)
 const tasks = ref([])
 const searchKey = ref('')
+const filterStatus = ref(null)
+const filterType = ref(null)
 const taskDetailVisible = ref(false)
 const currentTask = ref(null)
 const currentTaskResult = ref('')
@@ -286,6 +492,7 @@ const taskCode = ref('')
 const taskLogs = ref('')
 const loadingCode = ref(false)
 const loadingLogs = ref(false)
+const selectedRowKeys = ref([])
 
 const taskPagination = ref({
   current: 1,
@@ -483,12 +690,292 @@ watch(() => route.query.refresh, (val) => {
   }
 })
 
+// ===== 详情页辅助函数 =====
+// 节点列表（用于在详情页把节点ID解析为"节点名 (模式)"，与新增页面保持一致）
+const detailOnlineNodes = ref([])
+
+// 加载节点列表（详情页专用；不影响新增/编辑页）
+const loadDetailOnlineNodes = async () => {
+  try {
+    const res = await axios.get('/api/dos/privacy/node/list', {
+      params: { page: 1, size: 100 }
+    })
+    if (res.data.code === 200) {
+      detailOnlineNodes.value = res.data.data?.list || []
+    }
+  } catch (error) {
+    console.error('详情页：加载节点列表失败:', error)
+  }
+}
+
+// 把节点ID 解析为展示文本："Ray节点1 (RAY)"；找不到则原样返回
+const formatNodeName = (nodeId) => {
+  if (!nodeId) return '-'
+  const node = detailOnlineNodes.value.find(n => n.nodeId === nodeId)
+  if (node) {
+    return `${node.nodeName || nodeId} (${node.nodeMode || '-'})`
+  }
+  return nodeId
+}
+
+// 特征列支持字符串/数组两种格式，统一拆为数组用于 a-tag 展示
+const splitFeatures = (value) => {
+  if (!value) return []
+  if (Array.isArray(value)) {
+    return value.filter(v => v != null && String(v).length > 0).map(v => String(v))
+  }
+  return String(value).split(',').map(s => s.trim()).filter(s => s.length > 0)
+}
+
+// 横向联邦模型类型 → 中文
+const formatFlModel = (model) => {
+  const map = { LR: '逻辑回归 (LR)', NN: '神经网络 (NN)', XGB: '梯度提升 (XGB)' }
+  return map[model] || model
+}
+
+// PIR 协议 → 中文
+const formatPirType = (pirType) => {
+  const map = {
+    KEYWORD_PIR_LABELED_PSI: 'Keyword PIR（SecretFlow Python API）',
+    SealPIR: 'SealPIR（Label PIR C++）',
+    APSI: 'APSI（Keyword PIR C++）'
+  }
+  return map[pirType] || pirType
+}
+
+// ===== 执行日志阶段化 =====
+// 解析 executionLog 中的 PSI/HFL/VFL 运行态（JSON），取 clusterId 与 jobId
+const runningState = computed(() => {
+  if (!currentTask.value?.executionLog) return null
+  const raw = currentTask.value.executionLog
+  // PSI 格式：__PSI_RUNNING__={...}
+  const idx = raw.indexOf('=')
+  if (idx < 0) return null
+  try {
+    return JSON.parse(raw.substring(idx + 1))
+  } catch {
+    return null
+  }
+})
+
+const computedResultMap = computed(() => {
+  if (!currentTask.value?.result) return null
+  try {
+    const data = typeof currentTask.value.result === 'string'
+      ? JSON.parse(currentTask.value.result) : currentTask.value.result
+    return data
+  } catch {
+    return null
+  }
+})
+
+// 解析服务端存的阶段日志数组：[{"ts":"...","stage":"cluster","level":"info","msg":"..."}]
+const stageLogEntries = computed(() => {
+  const raw = currentTask.value?.stageLogs
+  if (!raw) return []
+  try {
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw
+    return Array.isArray(data) ? data : []
+  } catch {
+    return []
+  }
+})
+
+// 按 stage 名分组：[stageKey -> [msg, msg, ...]]
+const stageLogByStage = computed(() => {
+  const map = {}
+  for (const entry of stageLogEntries.value) {
+    const stage = entry.stage || 'other'
+    if (!map[stage]) map[stage] = []
+    map[stage].push(entry)
+  }
+  return map
+})
+
+const completedStageCount = computed(() =>
+  executionStages.value.filter(s => s.state === 'success').length
+)
+
+// 把阶段日志条目渲染为"日志条目"
+const renderStageLogEntries = (stageKey) => {
+  const entries = stageLogByStage.value[stageKey] || []
+  if (entries.length === 0) return null
+  return entries.map(e => ({
+    ts: e.ts ? String(e.ts).substring(11, 19) : '',
+    level: e.level || 'info',
+    msg: e.msg || ''
+  }))
+}
+
+const executionStages = computed(() => {
+  const task = currentTask.value
+  if (!task) return []
+
+  const status = task.status
+  const params = taskParams.value || {}
+  const rs = runningState.value
+  const result = computedResultMap.value
+  const isDone = status === 4
+  const isFailed = status === 5
+  const isCanceled = status === 6
+  const isRunning = status === 3
+  const isPending = status === 2
+
+  // 状态辅助
+  const stateOf = (started, done = isDone, failed = isFailed) => {
+    if (failed && !done) return 'error'
+    if (done) return 'success'
+    if (started || isRunning) return 'processing'
+    return 'wait'
+  }
+  const stage = (key, title, icon, done, options = {}) => {
+    const state = stateOf(options.started, done, options.failed)
+    return {
+      key,
+      title,
+      icon,
+      state,
+      completed: state === 'success',
+      color: state === 'success' ? '#52c41a' : state === 'error' ? '#ff4d4f' : state === 'processing' ? '#1677ff' : '#d9d9d9',
+      details: options.details || [],
+      tag: options.tag,
+      tagColor: options.tagColor,
+      logEntries: renderStageLogEntries(key) || []
+    }
+  }
+
+  const stages = []
+
+  // 阶段1：任务创建
+  stages.push(stage('create', '任务创建', '1', true, {
+    details: [
+      { label: '任务编号', value: task.taskCode || '-', code: true },
+      { label: '创建时间', value: task.createTime || '-' }
+    ]
+  }))
+
+  // 阶段2：参数准备
+  const protocolLabel = params.protocol
+    ? (params.protocol + ' / ' + (params.protocol === 'ECPSI' ? 'ECDH' : params.protocol))
+    : (task.type === 8 ? formatPirType(params.pirType) : '-')
+  stages.push(stage('params', '参数配置', '2', status >= 2, {
+    started: status >= 1,
+    details: [
+      { label: '任务类型', value: getTaskTypeText(task.type) },
+      { label: '协议', value: protocolLabel || '-', code: true }
+    ]
+  }))
+
+  // 阶段3：节点就绪
+  const nodeList = (task.participants || '').split(',').filter(s => s.trim())
+  stages.push(stage('nodes', '节点就绪', '3', status >= 3, {
+    started: status >= 2,
+    details: [
+      { label: '参与节点', value: nodeList.length > 0 ? nodeList.join(' / ') : '-' },
+      { label: '节点模式', value: params.nodeMode || task.nodeMode || 'RAY' }
+    ]
+  }))
+
+  // 阶段4：Ray 集群创建
+  const clusterId = rs?.clusterId
+  stages.push(stage('cluster', 'Ray 集群创建', '4', isDone || isFailed, {
+    started: status >= 3,
+    failed: isFailed,
+    tag: clusterId ? 'cluster' : undefined,
+    tagColor: 'cyan',
+    details: clusterId ? [
+      { label: 'Cluster ID', value: clusterId, code: true }
+    ] : (isRunning ? [{ label: '状态', value: '正在创建 Ray 集群…' }] : [])
+  }))
+
+  // 阶段5：任务提交
+  const aliceJob = rs?.alice?.jobId
+  const bobJob = rs?.bob?.jobId
+  const jobDetails = []
+  if (aliceJob) jobDetails.push({ label: 'Alice Job', value: aliceJob, code: true })
+  if (bobJob) jobDetails.push({ label: 'Bob Job', value: bobJob, code: true })
+  if (!jobDetails.length && isRunning) jobDetails.push({ label: '状态', value: '正在向参与节点提交作业…' })
+  stages.push(stage('submit', '任务提交', '5', isDone || isFailed, {
+    started: status >= 3,
+    failed: isFailed,
+    tag: (aliceJob || bobJob) ? 'jobs' : undefined,
+    tagColor: 'blue',
+    details: jobDetails
+  }))
+
+  // 阶段6：执行完成
+  let execDetail = []
+  let execTag = undefined
+  let execTagColor = undefined
+  if (isDone) {
+    if (result?.intersection_count !== undefined) {
+      execDetail.push({ label: '交集数量', value: result.intersection_count })
+      execTag = 'PSI'
+      execTagColor = 'cyan'
+    } else if (result?.party_alice || result?.party_bob) {
+      const acc = result.party_alice?.trainAccuracy
+      if (acc !== undefined) {
+        execDetail.push({ label: '训练准确率', value: typeof acc === 'number' ? acc.toFixed(4) : acc })
+      }
+      execTag = 'FL'
+      execTagColor = 'blue'
+    } else {
+      execTag = 'DONE'
+      execTagColor = 'green'
+    }
+  } else if (isRunning) {
+    execDetail.push({ label: '状态', value: '执行中…' })
+  } else if (isFailed) {
+    execDetail.push({ label: '状态', value: '执行失败' })
+  } else if (isCanceled) {
+    execDetail.push({ label: '状态', value: '已取消' })
+  }
+  stages.push(stage('execute', '执行完成', '6', isDone, {
+    started: status >= 3,
+    failed: isFailed,
+    tag: execTag,
+    tagColor: execTagColor,
+    details: execDetail
+  }))
+
+  // 阶段7：结果下载
+  let downloadDetail = []
+  if (isDone) {
+    if (result?.output_path) {
+      const paths = Object.entries(result.output_path)
+        .filter(([_, v]) => v && v !== 'null')
+        .map(([k, _]) => k)
+      if (paths.length > 0) {
+        downloadDetail.push({ label: '结果文件', value: paths.join(' / ') })
+        downloadDetail.push({ label: '状态', value: '已下载' })
+      } else {
+        downloadDetail.push({ label: '状态', value: '无可下载结果' })
+      }
+    } else if (params.modelPath) {
+      downloadDetail.push({ label: '模型路径', value: params.modelPath, code: true })
+    } else {
+      downloadDetail.push({ label: '状态', value: '已归档' })
+    }
+  } else if (isRunning) {
+    downloadDetail.push({ label: '状态', value: '等待执行完成后下载' })
+  }
+  stages.push(stage('download', '结果下载', '7', isDone, {
+    started: status >= 3,
+    failed: isFailed,
+    details: downloadDetail
+  }))
+
+  return stages
+})
+
 const taskColumns = [
-  { title: '任务名称', dataIndex: 'name', key: 'name' },
-  { title: '任务类型', key: 'type' },
-  { title: '状态', key: 'status' },
-  { title: '创建时间', dataIndex: 'createTime', key: 'createTime' },
-  { title: '操作', key: 'action', width: 280 }
+  { title: '任务名称', dataIndex: 'name', key: 'name', ellipsis: true },
+  { title: '任务类型', key: 'type', width: 120 },
+  { title: '状态', key: 'status', width: 90 },
+  { title: '创建时间', dataIndex: 'createTime', key: 'createTime', width: 180 },
+  { title: '更新时间', dataIndex: 'updateTime', key: 'updateTime', width: 180 },
+  { title: '创建人', dataIndex: 'creator', key: 'creator', width: 100 },
+  { title: '操作', key: 'action', width: 300, fixed: 'right' }
 ]
 
 const getTaskStatusColor = (status) => {
@@ -510,8 +997,24 @@ const handleCreate = () => {
   router.push('/privacy/create')
 }
 
+const handleEditTask = (record) => {
+  router.push(`/privacy/edit/${record.taskId}`)
+}
+
 const handleSearchTask = () => {
-  message.info('搜索: ' + searchKey.value)
+  taskPagination.value.current = 1
+  loadTasks()
+}
+
+const handleFilterChange = () => {
+  taskPagination.value.current = 1
+  loadTasks()
+}
+
+const handleTableChange = (pagination) => {
+  taskPagination.value.current = pagination.current
+  taskPagination.value.pageSize = pagination.pageSize
+  loadTasks()
 }
 
 const handleRefreshTasks = () => {
@@ -522,7 +1025,13 @@ const loadTasks = async () => {
   tasksLoading.value = true
   try {
     const response = await axios.get('/api/dos/privacy/task/list', {
-      params: { page: taskPagination.value.current, size: taskPagination.value.pageSize }
+      params: {
+        page: taskPagination.value.current,
+        size: taskPagination.value.pageSize,
+        status: filterStatus.value,
+        type: filterType.value,
+        keyword: searchKey.value || null
+      }
     })
     if (response.data.code === 200) {
       tasks.value = response.data.data?.list || []
@@ -544,6 +1053,9 @@ const handleTaskDetail = async (record) => {
   taskCode.value = ''
   taskLogs.value = ''
   detailActiveTab.value = 'basic'
+
+  // 加载节点列表（用于在详情页解析节点 ID 为"节点名 (模式)"）
+  loadDetailOnlineNodes()
 
   // 如果有parameters参数，解析显示
   if (record.parameters) {
@@ -761,6 +1273,27 @@ const handleDeleteTask = async (record) => {
     loadTasks()
   } catch (error) {
     message.error('删除失败: ' + (error.message || '未知错误'))
+  }
+}
+
+const onSelectChange = (keys) => {
+  selectedRowKeys.value = keys
+}
+
+const handleBatchDelete = async () => {
+  if (selectedRowKeys.value.length === 0) {
+    message.warning('请先选择要删除的任务')
+    return
+  }
+  const count = selectedRowKeys.value.length
+  if (!window.confirm(`确定要删除选中的 ${count} 个任务吗？删除后不可恢复。`)) return
+  try {
+    await axios.delete('/api/dos/privacy/task/batch', { data: selectedRowKeys.value })
+    message.success(`批量删除成功，已删除 ${count} 个任务`)
+    selectedRowKeys.value = []
+    loadTasks()
+  } catch (error) {
+    message.error('批量删除失败: ' + (error.message || '未知错误'))
   }
 }
 
@@ -984,5 +1517,417 @@ onMounted(() => {
   justify-content: center;
   gap: 8px;
   margin-top: 12px;
+}
+
+/* ===== 详情弹窗 - 卡片式重设计（紧凑版） ===== */
+.detail-title-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: #1f1f1f;
+}
+
+/* 顶部状态条 */
+.detail-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  background: #fafbfc;
+  border-radius: 6px;
+  border: 1px solid #f0f0f0;
+}
+.summary-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.summary-tag-lg {
+  font-size: 12px !important;
+  padding: 2px 10px !important;
+  line-height: 20px !important;
+  border-radius: 3px !important;
+  font-weight: 500 !important;
+}
+.summary-meta {
+  font-size: 12px;
+  color: #8c8c8c;
+}
+
+/* ===== 分区卡片 ===== */
+.detail-section-card {
+  background: #ffffff;
+  border: 1px solid #e8e8e8;
+  border-radius: 6px;
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+.detail-section-header {
+  padding: 8px 14px;
+  background: #fafbfc;
+  border-bottom: 1px solid #f0f0f0;
+}
+.detail-section-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1f1f1f;
+  letter-spacing: 0.2px;
+}
+.detail-section-body {
+  padding: 12px 16px;
+}
+
+/* ===== 字段网格 ===== */
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+}
+.field-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.field-cell-wide {
+  grid-column: 1 / -1;
+}
+.field-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: #8c8c8c;
+  letter-spacing: 0.2px;
+}
+.field-value {
+  font-size: 13px;
+  color: #1f1f1f;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 22px;
+}
+.value-text {
+  color: #262626;
+  font-size: 13px;
+}
+.value-num {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1677ff;
+  font-feature-settings: 'tnum';
+}
+.value-tag {
+  margin: 0 !important;
+  font-size: 11px !important;
+  padding: 1px 6px !important;
+  line-height: 18px !important;
+  border-radius: 3px !important;
+}
+.value-tag-lg {
+  font-size: 12px !important;
+  padding: 2px 10px !important;
+  line-height: 20px !important;
+  border-radius: 3px !important;
+  font-weight: 500 !important;
+  margin: 0 !important;
+}
+.code-pill {
+  display: inline-block;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  color: #1677ff;
+  background: #f0f7ff;
+  padding: 2px 8px;
+  border-radius: 3px;
+  border: 1px solid #d6e8ff;
+  max-width: 100%;
+  word-break: break-all;
+}
+.code-pill-highlight {
+  background: #fff7e6;
+  color: #d46b08;
+  border-color: #ffd591;
+}
+
+/* ===== 参与方卡片 ===== */
+.party-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.party-card-new {
+  border-radius: 6px;
+  border: 1px solid #e8e8e8;
+  overflow: hidden;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+}
+.party-card-a-new { border-top: 2px solid #1677ff; }
+.party-card-b-new { border-top: 2px solid #722ed1; }
+.party-card-server-new { border-top: 2px solid #13c2c2; }
+.party-card-client-new { border-top: 2px solid #fa8c16; }
+
+.party-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  background: #fafbfc;
+  border-bottom: 1px solid #f0f0f0;
+}
+.party-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 12px;
+}
+.party-card-a-new .party-card-icon { background: #1677ff; }
+.party-card-b-new .party-card-icon { background: #722ed1; }
+.party-card-server-new .party-card-icon { background: #13c2c2; }
+.party-card-client-new .party-card-icon { background: #fa8c16; }
+
+.party-card-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1f1f1f;
+}
+.party-card-role {
+  font-size: 11px;
+  color: #8c8c8c;
+  padding-left: 8px;
+  border-left: 1px solid #e8e8e8;
+  margin-left: 2px;
+}
+.party-card-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ===== 系统元信息 ===== */
+.detail-system-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 11px;
+  color: #8c8c8c;
+  padding: 6px 4px 0 4px;
+  margin-top: 4px;
+  border-top: 1px dashed #e8e8e8;
+}
+.detail-system-meta code {
+  color: #595959;
+  font-size: 11px;
+  background: transparent;
+  padding: 0;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+}
+.detail-system-meta .meta-label {
+  color: #bfbfbf;
+  margin-right: 4px;
+}
+
+/* 详情弹窗内去除 ant-descriptions 默认样式（如有遗留） */
+.task-detail-modal :deep(.ant-descriptions) {
+  border: none;
+}
+
+/* ===== 执行日志 Tab - 阶段时间线 ===== */
+.logs-summary-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 16px;
+  background: #fafbfc;
+  border-radius: 6px;
+  border: 1px solid #f0f0f0;
+}
+.logs-summary-bar .ant-tag {
+  margin: 0;
+}
+.logs-summary-text {
+  font-size: 12px;
+  color: #595959;
+}
+
+/* 时间线全局紧凑 */
+.exec-stages-timeline {
+  padding-left: 6px;
+}
+.exec-stages-timeline :deep(.ant-timeline-item) {
+  padding-bottom: 14px;
+}
+.exec-stages-timeline :deep(.ant-timeline-item-tail) {
+  border-inline-start: 1.5px solid #e8e8e8;
+  top: 6px;
+  height: calc(100% - 14px);
+}
+
+/* 阶段圆点 */
+.stage-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+  box-shadow: 0 0 0 3px #ffffff;
+  position: relative;
+  z-index: 1;
+}
+.stage-dot-success { background: #52c41a; }
+.stage-dot-processing {
+  background: #ffffff;
+  border: 2px solid #1677ff;
+  color: #1677ff;
+  animation: stage-dot-pulse 1.4s ease-in-out infinite;
+}
+.stage-dot-error { background: #ff4d4f; }
+.stage-dot-wait { background: #ffffff; border: 1.5px solid #d9d9d9; color: #8c8c8c; }
+@keyframes stage-dot-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px #ffffff, 0 0 0 0 rgba(22, 119, 255, 0.5); }
+  50% { box-shadow: 0 0 0 3px #ffffff, 0 0 0 6px rgba(22, 119, 255, 0); }
+}
+
+/* 阶段内容行 */
+.stage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-left: -4px;
+}
+.stage-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.stage-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f1f1f;
+}
+.stage-tag {
+  margin: 0 !important;
+  font-size: 11px !important;
+  padding: 0 6px !important;
+  line-height: 18px !important;
+  border-radius: 3px !important;
+}
+.stage-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-left: 2px;
+}
+.stage-detail-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.stage-detail-label {
+  color: #8c8c8c;
+  min-width: 70px;
+}
+.stage-detail-value {
+  color: #262626;
+  word-break: break-all;
+}
+.stage-detail-value code {
+  background: #f5f7fa;
+  border: 1px solid #e6e8eb;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: #1677ff;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+}
+.stage-empty {
+  color: #bfbfbf;
+  font-size: 12px;
+  font-style: italic;
+}
+
+/* 原始日志折叠区 */
+.raw-log-pre {
+  margin: 0;
+  padding: 12px;
+  max-height: 360px;
+  overflow-y: auto;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 12px;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+}
+
+/* ===== 阶段日志条目 ===== */
+.stage-logs {
+  margin-top: 8px;
+  padding: 6px 8px;
+  background: #fafafa;
+  border: 1px solid #f0f0f0;
+  border-radius: 4px;
+}
+.stage-logs-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: #8c8c8c;
+  margin-bottom: 4px;
+  letter-spacing: 0.2px;
+}
+.logs-icon {
+  color: #1677ff;
+  margin-right: 2px;
+}
+.stage-logs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stage-log-entry {
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 2px 6px;
+  background: #ffffff;
+  border-radius: 3px;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+}
+.stage-log-entry.stage-log-error {
+  background: #fff1f0;
+  border-left: 2px solid #ff4d4f;
+}
+.stage-log-entry.stage-log-warn {
+  background: #fffbe6;
+  border-left: 2px solid #faad14;
+}
+.stage-log-entry.stage-log-info {
+  border-left: 2px solid transparent;
+}
+.stage-log-ts {
+  color: #8c8c8c;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.stage-log-msg {
+  color: #262626;
+  word-break: break-all;
 }
 </style>

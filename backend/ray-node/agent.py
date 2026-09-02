@@ -621,12 +621,14 @@ def execute_script(job_id, script, task_id):
         logger.info(f'Python 进程已启动: jobId={job_id}, pid={proc.pid}')
 
         try:
-            stdout_bytes, stderr_bytes = proc.communicate(timeout=600)
+            # PIR/PSI 长任务（APSI pir_setup 处理 ~1500 行约 8-9 分钟，pir_query 还要 1-2 分钟）
+            # 设为 30 分钟（1800s），与 dos-api 端 pirTimeoutMs=1800000ms 对齐。
+            stdout_bytes, stderr_bytes = proc.communicate(timeout=1800)
         except subprocess.TimeoutExpired:
             proc.kill()
             stdout_bytes, stderr_bytes = proc.communicate()
             task_info.status = 'FAILED'
-            task_info.error = '任务执行超时（>10 分钟），已强制 kill 进程'
+            task_info.error = '任务执行超时（>30 分钟），已强制 kill 进程'
             logger.error(f'任务 {job_id} 执行超时，已 kill pid={proc.pid}')
             return
         # communicate() 后 process 已结束，清空引用

@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS `tb_task` (
   `f_code` TEXT DEFAULT NULL COMMENT '自定义代码',
   `f_result` TEXT DEFAULT NULL COMMENT '执行结果',
   `f_execution_log` TEXT DEFAULT NULL COMMENT '执行日志',
+  `f_stage_logs` TEXT DEFAULT NULL COMMENT '阶段日志(JSON 数组，按阶段分组的具体日志条目)',
   `f_node_mode` VARCHAR(32) DEFAULT 'RAY' COMMENT '节点模式(RAY/TEE)',
   `f_creator` VARCHAR(64) DEFAULT NULL COMMENT '创建人',
   `f_create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -82,7 +83,7 @@ CREATE TABLE IF NOT EXISTS `tb_node` (
   `f_node_mode` VARCHAR(32) DEFAULT 'RAY' COMMENT '节点模式(RAY/TEE)',
   `f_endpoint` VARCHAR(256) DEFAULT NULL COMMENT 'Agent HTTP端点',
   `f_machine_ip` VARCHAR(64) DEFAULT NULL COMMENT '宿主机IP',
-  `f_ray_port` INT DEFAULT 10001 COMMENT 'Ray服务端口',
+  `f_ray_port` INT DEFAULT 6379 COMMENT 'Ray服务端口（GCS端口）',
   `f_ray_status` VARCHAR(32) DEFAULT 'IDLE' COMMENT 'Ray状态(IDLE/STARTING/RUNNING/STOPPING)',
   `f_external_endpoint` VARCHAR(256) DEFAULT NULL COMMENT '外部端点',
   `f_ray_endpoint` VARCHAR(256) DEFAULT NULL COMMENT 'Ray集群端点(ray://host:port)',
@@ -155,6 +156,27 @@ CREATE TABLE IF NOT EXISTS `tb_user` (
   UNIQUE KEY `uk_user_id` (`f_user_id`),
   UNIQUE KEY `uk_username` (`f_username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MSP用户表';
+
+-- 默认管理员账号（仅在 TDS 集成关闭或不可达时生效；演示环境默认密码 admin123，正式部署务必修改）
+INSERT INTO `tb_user` (
+  `f_id`, `f_user_id`, `f_username`, `f_password`, `f_email`, `f_phone`,
+  `f_role`, `f_status`, `f_enabled`, `f_delete_mark`
+) VALUES (
+  'usr_admin_dos_local_0001',
+  'dos-admin',
+  'admin',
+  'admin123',
+  'admin@dos.local',
+  NULL,
+  'DOS_ADMIN',
+  'ACTIVE',
+  1,
+  0
+) ON DUPLICATE KEY UPDATE
+  `f_password` = VALUES(`f_password`),
+  `f_status` = VALUES(`f_status`),
+  `f_enabled` = VALUES(`f_enabled`),
+  `f_delete_mark` = VALUES(`f_delete_mark`);
 
 -- MSP角色表
 CREATE TABLE IF NOT EXISTS `tb_role` (

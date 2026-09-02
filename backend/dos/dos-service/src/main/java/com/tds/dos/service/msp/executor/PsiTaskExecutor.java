@@ -97,13 +97,16 @@ public class PsiTaskExecutor extends AbstractTaskExecutor {
         log.info("===========================================");
         log.info("== PSI任务执行开始 taskId={}, 协议={}", taskId, protocol);
         log.info("===========================================");
+        logStage(taskId, "create", "== PSI 任务执行开始，协议=" + protocol + " ==");
 
         List<String> nodeIds = resolveParticipantNodeIds(task, params);
         TbNode nodeA = requireNode(nodeIds.get(0));
         TbNode nodeB = requireNode(nodeIds.get(1));
+        logStage(taskId, "nodes", "参与节点已确认: alice=" + nodeA.getfNodeId() + ", bob=" + nodeB.getfNodeId());
 
         String pairKey = nodePairKey(nodeIds.get(0), nodeIds.get(1));
         if (!RUNNING_NODE_PAIRS.add(pairKey)) {
+            logStage(taskId, "nodes", "error", "节点对 " + pairKey + " 上已有 PSI 任务在执行");
             throw new RuntimeException("节点对 " + pairKey + " 上已有PSI任务在执行，请等待其完成后重试");
         }
 
@@ -113,9 +116,11 @@ public class PsiTaskExecutor extends AbstractTaskExecutor {
         try {
             // 建集群只为放行 Agent 的 Ray 检查，生成的脚本不使用 Ray
             log.info("【阶段1】创建Ray集群, 参与节点: {}", nodeIds);
+            logStage(taskId, "cluster", "正在创建 Ray 集群，参与节点: " + nodeIds);
             clusterId = rayClusterService.createCluster("PSI-" + taskId, nodeIds);
             String rayHeadUrl = rayClusterService.getHeadAddress(clusterId);
             log.info("【阶段1】Ray集群已创建, clusterId={}, headUrl={}", clusterId, rayHeadUrl);
+            logStage(taskId, "cluster", "Ray 集群已创建，clusterId=" + clusterId + ", headUrl=" + rayHeadUrl);
 
             // 实时拿容器IP：tb_node 里的 f_machine_ip 为空、f_ray_endpoint 会过期
             String aliceIp = resolveNodeIp(nodeA);
@@ -124,6 +129,8 @@ public class PsiTaskExecutor extends AbstractTaskExecutor {
             int spuPort = derivePort(taskId, SPU_PORT_BASE);
             log.info("【阶段2】节点实时地址: alice={}, bob={}, 跨域端口={}, SPU端口={}",
                 aliceIp, bobIp, crossSiloPort, spuPort);
+            logStage(taskId, "code", "节点实时地址解析完成: alice=" + aliceIp + ", bob=" + bobIp
+                + ", 跨域端口=" + crossSiloPort + ", SPU端口=" + spuPort);
 
             ICodeGenerator codeGenerator = codeGeneratorFactory.getGenerator("PSI");
             Map<String, Object> baseParams = buildCodeParams(params, protocol,
@@ -132,6 +139,7 @@ public class PsiTaskExecutor extends AbstractTaskExecutor {
             String aliceCode = generateFor(codeGenerator, taskId, baseParams, PsiCodeGenerator.PARTY_ALICE);
             String bobCode = generateFor(codeGenerator, taskId, baseParams, PsiCodeGenerator.PARTY_BOB);
             saveAuditCode(taskId, aliceCode);
+            logStage(taskId, "code", "双方脚本已生成: alice=" + aliceCode.length() + " 字符, bob=" + bobCode.length() + " 字符");
             log.info("【阶段3】双方脚本已生成, alice={} 字符, bob={} 字符", aliceCode.length(), bobCode.length());
 
             // 连续提交，不 sleep：sf.init 的 enable_waiting_for_other_parties_ready 默认为 True，
@@ -141,18 +149,29 @@ public class PsiTaskExecutor extends AbstractTaskExecutor {
                 aliceJob = submitTo(nodeA, PsiCodeGenerator.PARTY_ALICE, aliceCode, taskId);
             } catch (Exception e) {
                 log.error("【阶段4】alice提交失败，停止已提交的bob作业");
+                logStage(taskId, "submit", "error", "alice 作业提交失败，已停止已提交的 bob 作业: " + e.getMessage());
                 stopQuietly(bobJob);
                 throw e;
             }
             log.info("【阶段4】双方作业已提交, aliceJobId={}, bobJobId={}", aliceJob.jobId, bobJob.jobId);
+            logStage(taskId, "submit", "双方作业已提交: aliceJobId=" + aliceJob.jobId + ", bobJobId=" + bobJob.jobId);
 
             // 持久化运行态（jobId + agent endpoint + clusterId）到 f_execution_log，
             // cancel() 与服务重启后能定位两方作业并停掉。
             persistRunningState(taskId, aliceJob, bobJob, clusterId);
 
+            logStage(taskId, "execute", "进入轮询等待阶段，超时阈值=" + psiTimeoutMs + "ms");
             waitForBothParties(taskId, aliceJob, bobJob);
 
-            return buildResult(taskId, protocol, rayHeadUrl, clusterId, aliceJob, bobJob);
+            String result = buildResult(taskId, protocol, rayHeadUrl, clusterId, aliceJob, bobJob);
+            try {
+                Map<String, Object> resultMap = objectMapper.readValue(result, Map.class);
+                Object cnt = resultMap.get("intersection_count");
+                logStage(taskId, "execute", "PSI 任务执行成功，交集数量=" + (cnt == null ? "-" : cnt));
+            } catch (Exception parseEx) {
+                logStage(taskId, "execute", "PSI 任务执行完成");
+            }
+            return result;
         } finally {
             // 先停未终态作业，再释放集群
             stopQuietly(aliceJob);
@@ -161,6 +180,7 @@ public class PsiTaskExecutor extends AbstractTaskExecutor {
             RUNNING_NODE_PAIRS.remove(pairKey);
             CANCEL_FLAGS.remove(taskId);
             log.info("== PSI任务执行结束 taskId={}", taskId);
+            logStage(taskId, "download", "已释放 Ray 集群 (" + clusterId + ") 和双方作业资源");
         }
     }
 

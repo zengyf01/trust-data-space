@@ -61,7 +61,12 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
 
     private static final String STATUS_SUCCEEDED = "SUCCEEDED";
     private static final String STATUS_FAILED = "FAILED";
+    private static final String STATUS_STOPPED = "STOPPED";
     private static final String STATUS_TIMEOUT = "TIMEOUT";
+    private static final String STATUS_UNREACHABLE = "UNREACHABLE";
+
+    /** 连续查询失败超过该次数判定为基础设施故障，不再等到整体超时 */
+    private static final int MAX_CONSECUTIVE_POLL_FAILURES = 5;
 
     /** 外部 cancel 触发的取消标志 */
     private static final ConcurrentMap<String, Boolean> CANCEL_FLAGS = new ConcurrentHashMap<>();
@@ -78,6 +83,7 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
         log.info("===========================================");
         log.info("== VFL任务执行开始 taskId={}", taskId);
         log.info("===========================================");
+        logStage(taskId, "create", "== VFL 任务执行开始 ==");
 
         // 解析参与节点
         String partyANodeId = params.get("partyANodeId");
@@ -89,6 +95,7 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
 
         TbNode nodeA = requireNode(partyANodeId);
         TbNode nodeB = requireNode(partyBNodeId);
+        logStage(taskId, "nodes", "参与节点已确认: partyA=" + partyANodeId + ", partyB=" + partyBNodeId);
 
         String clusterId = null;
         PartyJob aliceJob = null;
@@ -96,15 +103,18 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
 
         String pairKey = nodePairKey(partyANodeId, partyBNodeId);
         if (!RUNNING_NODE_PAIRS.add(pairKey)) {
+            logStage(taskId, "nodes", "error", "节点对 " + pairKey + " 上已有 VFL 任务在执行");
             throw new RuntimeException("节点对 " + pairKey + " 上已有VFL任务在执行，请等待其完成后重试");
         }
 
         try {
             // 创建 Ray 集群
             log.info("【阶段1】创建Ray集群, partyA={}, partyB={}", partyANodeId, partyBNodeId);
+            logStage(taskId, "cluster", "正在创建 Ray 集群: partyA=" + partyANodeId + ", partyB=" + partyBNodeId);
             clusterId = rayClusterService.createCluster("vfl-" + taskId, List.of(partyANodeId, partyBNodeId));
             String rayHeadUrl = rayClusterService.getHeadAddress(clusterId);
             log.info("【阶段1】Ray集群已创建, clusterId={}, headUrl={}", clusterId, rayHeadUrl);
+            logStage(taskId, "cluster", "Ray 集群已创建，clusterId=" + clusterId + ", headUrl=" + rayHeadUrl);
 
             // 获取节点 IP
             String nodeAIp = resolveNodeIp(nodeA);
@@ -113,6 +123,8 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
             int spuPort = derivePort(taskId, SPU_PORT_BASE);
             log.info("【阶段2】节点地址: partyA={}, partyB={}, 跨域端口={}, SPU端口={}",
                 nodeAIp, nodeBIp, crossSiloPort, spuPort);
+            logStage(taskId, "code", "节点地址解析完成: partyA=" + nodeAIp + ", partyB=" + nodeBIp
+                + ", 跨域端口=" + crossSiloPort + ", SPU端口=" + spuPort);
 
             // 生成代码
             ICodeGenerator codeGenerator = codeGeneratorFactory.getGenerator("VFL");
@@ -122,6 +134,7 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
             String bobCode = generateFor(codeGenerator, taskId, baseParams, VflCodeGenerator.PARTY_BOB);
             saveAuditCode(taskId, aliceCode);
             log.info("【阶段3】双方脚本已生成, alice={} 字符, bob={} 字符", aliceCode.length(), bobCode.length());
+            logStage(taskId, "code", "双方脚本已生成: alice=" + aliceCode.length() + " 字符, bob=" + bobCode.length() + " 字符");
 
             // 提交作业
             bobJob = submitTo(nodeB, VflCodeGenerator.PARTY_BOB, bobCode, taskId);
@@ -129,21 +142,27 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
                 aliceJob = submitTo(nodeA, VflCodeGenerator.PARTY_ALICE, aliceCode, taskId);
             } catch (Exception e) {
                 log.error("【阶段4】alice提交失败，停止已提交的bob作业");
+                logStage(taskId, "submit", "error", "alice 提交失败，已停止 bob 作业: " + e.getMessage());
                 stopQuietly(bobJob);
                 throw e;
             }
             log.info("【阶段4】双方作业已提交, aliceJobId={}, bobJobId={}",
                 aliceJob != null ? aliceJob.jobId : "null",
                 bobJob != null ? bobJob.jobId : "null");
+            logStage(taskId, "submit", "双方作业已提交: aliceJobId=" + (aliceJob != null ? aliceJob.jobId : "null")
+                + ", bobJobId=" + (bobJob != null ? bobJob.jobId : "null"));
 
             // 持久化运行态
             persistRunningState(taskId, aliceJob, bobJob, clusterId);
 
             // 轮询等待
+            logStage(taskId, "execute", "进入轮询等待阶段");
             waitForBothParties(taskId, aliceJob, bobJob);
 
             // 构建结果
-            return buildResult(taskId, rayHeadUrl, clusterId, aliceJob, bobJob);
+            String result = buildResult(taskId, rayHeadUrl, clusterId, aliceJob, bobJob);
+            logStage(taskId, "execute", "VFL 训练完成，结果已生成");
+            return result;
 
         } finally {
             stopQuietly(aliceJob);
@@ -152,6 +171,7 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
             RUNNING_NODE_PAIRS.remove(pairKey);
             CANCEL_FLAGS.remove(taskId);
             log.info("== VFL任务执行结束 taskId={}", taskId);
+            logStage(taskId, "download", "已释放 Ray 集群 (" + clusterId + ") 和双方作业资源");
         }
     }
 
@@ -204,16 +224,24 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
             }
 
             for (PartyJob job : jobs) {
-                if (job == null || job.isTerminal()) {
+                if (job == null || job.isTerminal() || job.agentEndpoint == null || job.jobId == null) {
                     continue;
                 }
                 try {
                     IAgentClient.TaskStatus status = agentClient.getTaskStatus(job.agentEndpoint, job.jobId);
-                    if (status != null) {
+                    if (status == null) {
+                        job.recordPollFailure();
+                    } else {
                         job.update(status);
                     }
                 } catch (Exception e) {
                     log.warn("[轮询] 查询 {} 作业状态异常: {}", job.party, e.getMessage());
+                    job.recordPollFailure();
+                }
+                if (job.consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+                    log.error("[轮询] {} 节点连续 {} 次查询失败，判定为基础设施故障",
+                        job.party, job.consecutivePollFailures);
+                    job.markUnreachable();
                 }
             }
 
@@ -277,29 +305,58 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
 
         if (!aliceOk || !bobOk) {
             if (Boolean.TRUE.equals(CANCEL_FLAGS.get(taskId))) {
+                PartyJob stopped = aliceOk ? bobJob : aliceJob;
                 result.put("status", "cancelled");
-                result.put("message", "VFL任务已取消");
+                result.put("failed_party", stopped != null ? stopped.party : null);
+                result.put("message", "VFL任务已取消（"
+                    + (stopped != null ? stopped.party + " 状态=" + stopped.status : "双方均未提交")
+                    + "）");
+                log.warn("VFL任务已取消, taskId={}, 停止方={}, 状态={}", taskId,
+                    stopped != null ? stopped.party : "N/A",
+                    stopped != null ? stopped.status : "N/A");
                 return objectMapper.writeValueAsString(result);
             }
-            result.put("status", "error");
             PartyJob failed = !aliceOk ? aliceJob : bobJob;
-            result.put("message", "VFL任务执行失败: " + failed.party + " 状态=" + failed.status
-                + (failed.error != null ? ", " + failed.error : ""));
-            log.error("VFL任务失败, taskId={}, 失败方={}, 状态={}", taskId, failed.party, failed.status);
+            result.put("status", "error");
+            result.put("failed_party", failed != null ? failed.party : null);
+            String failedMsg = "VFL任务执行失败";
+            if (failed != null) {
+                failedMsg += ": " + failed.party + " 状态=" + failed.status
+                    + (failed.error != null ? ", " + tail(failed.error, 1000) : "");
+            }
+            result.put("message", failedMsg);
+            log.error("VFL任务失败, taskId={}, 失败方={}, 状态={}", taskId,
+                failed != null ? failed.party : "N/A",
+                failed != null ? failed.status : "N/A");
             return objectMapper.writeValueAsString(result);
         }
 
-        // 解析结果摘要
+        // 双方 SUCCEEDED 时要求 stdout 末尾必须打印 TDS_VFL_RESULT= 摘要，否则视为失败
         Map<String, Object> aliceSummary = parseSummary(aliceJob.result);
         Map<String, Object> bobSummary = parseSummary(bobJob.result);
+        if (aliceSummary == null || bobSummary == null) {
+            result.put("status", "error");
+            result.put("message", "VFL任务执行失败: 双方进程退出码为0但未解析到结果摘要("
+                + VflCodeGenerator.RESULT_PREFIX + ")");
+            log.error("VFL任务缺少结果摘要, taskId={}, alice摘要={}, bob摘要={}",
+                taskId, aliceSummary != null, bobSummary != null);
+            return objectMapper.writeValueAsString(result);
+        }
 
         result.put("status", "ok");
-        result.put("party_alice", aliceSummary != null ? aliceSummary : new LinkedHashMap<>());
-        result.put("party_bob", bobSummary != null ? bobSummary : new LinkedHashMap<>());
+        result.put("party_alice", aliceSummary);
+        result.put("party_bob", bobSummary);
         result.put("message", "VFL任务执行成功");
 
         log.info("VFL任务执行成功, taskId={}", taskId);
         return objectMapper.writeValueAsString(result);
+    }
+
+    private String tail(String text, int maxLength) {
+        if (text == null || text.length() <= maxLength) {
+            return text;
+        }
+        return text.substring(text.length() - maxLength);
     }
 
     private Map<String, Object> parseSummary(String stdout) {
@@ -525,6 +582,7 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
         private String status = "SUBMITTED";
         private String result;
         private String error;
+        private int consecutivePollFailures;
 
         PartyJob(String party, String nodeId, String agentEndpoint, String jobId) {
             this.party = party;
@@ -534,9 +592,19 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
         }
 
         void update(IAgentClient.TaskStatus taskStatus) {
+            this.consecutivePollFailures = 0;
             this.status = taskStatus.getStatus();
             this.result = taskStatus.getResult();
             this.error = taskStatus.getError();
+        }
+
+        void recordPollFailure() {
+            this.consecutivePollFailures++;
+        }
+
+        void markUnreachable() {
+            this.status = STATUS_UNREACHABLE;
+            this.error = "连续查询作业状态失败，节点 Agent 不可达";
         }
 
         boolean isSucceeded() {
@@ -544,7 +612,8 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
         }
 
         boolean isFailed() {
-            return STATUS_FAILED.equals(status) || "STOPPED".equals(status);
+            return STATUS_FAILED.equals(status) || STATUS_STOPPED.equals(status)
+                || STATUS_UNREACHABLE.equals(status);
         }
 
         boolean isTerminal() {
@@ -556,7 +625,7 @@ public class VflTaskExecutor extends AbstractTaskExecutor {
         }
 
         void markStopped() {
-            this.status = "STOPPED";
+            this.status = STATUS_STOPPED;
         }
 
         Map<String, Object> toMap() {
