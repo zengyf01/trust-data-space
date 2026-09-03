@@ -105,8 +105,9 @@ public class RayClusterServiceImpl implements IRayClusterService {
         headNode.setfUpdateTime(LocalDateTime.now());
         nodeMapper.updateById(headNode);
 
-        // 6. 启动Worker节点（PSI/FL/VFL任务不需要Worker，仍尝试启动但失败不阻断主流程）
+        // 6. 启动Worker节点并验证
         boolean allWorkersStarted = true;
+        int lastSuccessfulWorkerIndex = 0;
         for (int i = 1; i < nodes.size(); i++) {
             TbNode workerNode = nodes.get(i);
             int workerPort = workerNode.getfRayPort() != null ? workerNode.getfRayPort() : 6379;
@@ -115,26 +116,49 @@ public class RayClusterServiceImpl implements IRayClusterService {
             try {
                 String workerRayAddress = agentClient.startWorker(workerNode.getfEndpoint(), headAddress, workerPort);
                 if (workerRayAddress != null) {
-                    workerNode.setfRayStatus("RUNNING");
-                    workerNode.setfRayEndpoint(workerRayAddress);
-                    workerNode.setfUpdateTime(LocalDateTime.now());
-                    nodeMapper.updateById(workerNode);
-                    log.info("Worker {} started successfully, ray address: {}", workerNode.getfNodeId(), workerRayAddress);
+                    // 验证Worker的Ray是否真正在运行
+                    IAgentClient.RayStatus workerStatus = agentClient.getRayStatus(workerNode.getfEndpoint());
+                    if (workerStatus != null && workerStatus.isRunning()) {
+                        workerNode.setfRayStatus("RUNNING");
+                        workerNode.setfRayEndpoint(workerRayAddress);
+                        workerNode.setfUpdateTime(LocalDateTime.now());
+                        nodeMapper.updateById(workerNode);
+                        log.info("Worker {} started and verified, ray address: {}", workerNode.getfNodeId(), workerRayAddress);
+                        lastSuccessfulWorkerIndex = i;
+                    } else {
+                        log.error("Worker {} started but Ray is not running, verification failed", workerNode.getfNodeId());
+                        allWorkersStarted = false;
+                    }
                 } else {
-                    log.warn("Worker {} start returned null, marking as incomplete", workerNode.getfNodeId());
+                    log.error("Worker {} start returned null, marking as incomplete", workerNode.getfNodeId());
                     allWorkersStarted = false;
                 }
             } catch (Exception e) {
-                log.warn("Failed to start Worker on node {}: {}, marking as incomplete", workerNode.getfNodeId(), e.getMessage());
+                log.error("Failed to start Worker on node {}: {}", workerNode.getfNodeId(), e.getMessage());
                 allWorkersStarted = false;
             }
         }
 
         if (!allWorkersStarted) {
-            cluster.setfStatus("PARTIAL");
+            // 清理已启动的资源
+            log.error("Ray cluster {} creation failed: not all workers started successfully", clusterId);
+            // 停止已启动的Head和Worker
+            try {
+                agentClient.stopRay(headNode.getfEndpoint());
+            } catch (Exception e) {
+                log.warn("Failed to stop head after worker failure: {}", e.getMessage());
+            }
+            for (int j = 1; j <= lastSuccessfulWorkerIndex; j++) {
+                try {
+                    agentClient.stopRay(nodes.get(j).getfEndpoint());
+                } catch (Exception e) {
+                    log.warn("Failed to stop worker {} after cluster creation failure: {}", nodes.get(j).getfNodeId(), e.getMessage());
+                }
+            }
+            cluster.setfStatus("FAILED");
             cluster.setfUpdateTime(LocalDateTime.now());
             clusterMapper.updateById(cluster);
-            log.warn("Ray cluster {} created with partial workers, head={}", clusterId, headAddress);
+            throw new RuntimeException("Ray集群创建失败：部分Worker节点启动失败");
         }
 
         log.info("Created Ray cluster {}, head: {}, participants: {}", clusterId, headAddress, nodeIds);
