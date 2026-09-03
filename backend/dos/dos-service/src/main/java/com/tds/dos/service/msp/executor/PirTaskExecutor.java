@@ -97,9 +97,16 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
         log.info("===========================================");
         logStage(taskId, "create", "== PIR 任务执行开始，pirType=" + pirType + " ==");
 
+        // KEYWORD_PIR_LABELED_PSI 历史走 executeKeywordPir() 的 SecretFlow 1.10.0b1 SPU pir_query 路径，
+        // 但该路径在跨容器 PRODUCTION 模式下会因 server SPU 被 setup 占用 / client SPU 等 server ONLINE
+        // 形成死锁（实测：client pir_query 永不返回 → DOS timeout → 任务 FAILED）。
+        //
+        // 修复方案：KEYWORD_PIR_LABELED_PSI 实质就是 APSI 关键字 PIR（SecretFlow 文档也是这样定义的），
+        // 直接复用 psi-main 二进制的 APSI 实现（setup 离线 + query 离线），可彻底绕开 SPU 死锁。
         if (PirCodeGenerator.PROTOCOL_KEYWORD_PIR.equalsIgnoreCase(pirType)) {
-            // 镜像固定 secretflow==1.10.0b1（含 pir_setup/pir_query），走 SPU 原生 KEYWORD_PIR 路径。
-            return executeKeywordPir(taskId, task, params);
+            logStage(taskId, "create", "KEYWORD_PIR_LABELED_PSI 路由到 psi-main APSI 二进制路径（绕开 SPU 死锁）");
+            log.info("== KEYWORD_PIR_LABELED_PSI 路由到 psi-main APSI 二进制路径 ==");
+            return executeDirectBinaryWithProtocol(taskId, params, PirRunner.PirProtocol.APSI);
         }
         return executeDirectBinary(taskId, params);
     }
@@ -292,6 +299,26 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
     // ============================================================
 
     private String executeDirectBinary(String taskId, Map<String, String> params) throws Exception {
+        return executeDirectBinaryWithProtocol(taskId, params, PirRunner.PirProtocol.SealPIR);
+    }
+
+    /**
+     * 通过 psi-main 二进制执行 PIR 任务。
+     *
+     * <p>支持 SealPIR 和 APSI 两个协议。APSI 用于替代 SecretFlow 1.10.0b1 中无法在跨容器
+     * PRODUCTION 模式下跑通的 KEYWORD_PIR_LABELED_PSI 路径（SPU pir_query 死锁）。</p>
+     *
+     * <p>APSI 是 2PC 协议，query 阶段必须 sender 和 receiver 同时在线。本方法按三段执行：
+     * <ol>
+     *   <li>Server-side CSV preprocessing：把 key_column + 第一列 label 从多列 CSV 中抽出，
+     *       去掉 header，写到 psi-main 期望的 item,label 格式文件。同时在 server 端写 APSI params JSON 和
+     *       receiver 端要用的 query CSV。</li>
+     *   <li>Sender setup（server，离线）：生成 SenderDB 文件。</li>
+     *   <li>Sender online + Receiver 并发：sender 在线等 receiver 连接；receiver 在 client 节点发起查询。</li>
+     * </ol>
+     */
+    private String executeDirectBinaryWithProtocol(String taskId, Map<String, String> params,
+                                                   PirRunner.PirProtocol pirProtocol) throws Exception {
         // PirRunner 路径下，serverNodeId/clientNodeId 不强制两端——PirRunner 在单个节点跑。
         // 这里做最少装配：取 server 节点跑 setup、client 节点跑 query。
         String serverNodeId = requireParam(params, "serverNodeId");
@@ -299,16 +326,34 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
         TbNode serverNode = requireNode(serverNodeId);
         TbNode clientNode = requireNode(clientNodeId);
 
+        if (pirProtocol == PirRunner.PirProtocol.APSI) {
+            return executeApsiDirect(taskId, params, serverNode, clientNode);
+        }
+        return executeSealPirDirect(taskId, params, serverNode, clientNode);
+    }
+
+    /**
+     * SealPIR 路径（保留旧行为）：单 SETUP → 单 QUERY 串行。
+     */
+    private String executeSealPirDirect(String taskId, Map<String, String> params,
+                                        TbNode serverNode, TbNode clientNode) throws Exception {
+        String serverNodeId = serverNode.getfNodeId();
+        String clientNodeId = clientNode.getfNodeId();
+
+        String sanitizedTaskId = taskId.replaceAll("[^A-Za-z0-9_-]", "_");
+        String oprfKeyPath = "/tmp/pir_oprf_" + sanitizedTaskId + ".bin";
+
         Map<String, Object> runnerParams = new LinkedHashMap<>();
         runnerParams.put("selfParty", PirCodeGenerator.PARTY_BOB);
-        runnerParams.put("oprfKeyPath", "/tmp/pir_oprf_" + taskId.replaceAll("[^A-Za-z0-9_-]", "_") + ".bin");
+        runnerParams.put("oprfKeyPath", oprfKeyPath);
+        runnerParams.put("oprfKeySavePath", oprfKeyPath);
         runnerParams.put("serverDataPath", params.get("inputPath"));
         runnerParams.put("keyColumn", params.get("keyColumn"));
         runnerParams.put("labelColumns", params.get("labelColumns"));
         runnerParams.put("numPerQuery", intParam(params, "numPerQuery", 1));
         runnerParams.put("labelMaxLen", intParam(params, "labelMaxLen", 256));
 
-        log.info("【DIRECT】SealPIR/APSI: server 节点执行 setup, nodeId={}", serverNodeId);
+        log.info("【DIRECT/SealPIR】server 节点执行 setup, nodeId={}", serverNodeId);
         PirRunner.Result setupResult = pirRunner.run(serverNode.getfEndpoint(), taskId + "-setup",
             runnerParams, PirRunner.RunMode.SETUP, PirRunner.PirProtocol.SealPIR);
         if (!setupResult.isSuccess()) {
@@ -320,9 +365,9 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
         queryParams.put("selfParty", PirCodeGenerator.PARTY_ALICE);
         queryParams.put("keyColumn", params.get("keyColumn"));
         queryParams.put("queryValue", params.get("queryValue"));
-        queryParams.put("oprfKeyPath", runnerParams.get("oprfKeyPath"));
+        queryParams.put("oprfKeyPath", oprfKeyPath);
 
-        log.info("【DIRECT】SealPIR/APSI: client 节点执行 query, nodeId={}", clientNodeId);
+        log.info("【DIRECT/SealPIR】client 节点执行 query, nodeId={}", clientNodeId);
         PirRunner.Result queryResult = pirRunner.run(clientNode.getfEndpoint(), taskId + "-query",
             queryParams, PirRunner.RunMode.QUERY, PirRunner.PirProtocol.SealPIR);
         if (!queryResult.isSuccess()) {
@@ -334,10 +379,594 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
         result.put("task_id", taskId);
         result.put("protocol", params.getOrDefault("pirType", PirCodeGenerator.PROTOCOL_SEALPIR));
         result.put("status", "ok");
-        result.put("setup_job_id", setupResult.isSuccess() ? "ok" : "fail");
-        result.put("query_job_id", queryResult.isSuccess() ? "ok" : "fail");
-        result.put("message", "DIRECT 模式 PIR 任务执行成功");
+        result.put("setup_job_id", "ok");
+        result.put("query_job_id", "ok");
+        result.put("message", "DIRECT 模式 PIR 任务执行成功（协议=SealPIR）");
         return objectMapper.writeValueAsString(result);
+    }
+
+    /**
+     * APSI 路径：3 段流程。
+     * <ul>
+     *   <li>Step 1 - server 端预处理：CSV 抽出 key+第一列 label（无 header） + 写 APSI params JSON + 写 query CSV。</li>
+     *   <li>Step 2 - server 端 sender_setup（离线）：生成 SenderDB。</li>
+     *   <li>Step 3 - server 端 sender_online + client 端 receiver 并发 2PC。</li>
+     * </ul>
+     */
+    private String executeApsiDirect(String taskId, Map<String, String> params,
+                                     TbNode serverNode, TbNode clientNode) throws Exception {
+        String serverNodeId = serverNode.getfNodeId();
+        String clientNodeId = clientNode.getfNodeId();
+
+        String sanitizedTaskId = taskId.replaceAll("[^A-Za-z0-9_-]", "_");
+        String apsiInputFile = "/tmp/apsi_input_" + sanitizedTaskId + ".csv";
+        String apsiParamsFile = "/tmp/apsi_params_" + sanitizedTaskId + ".json";
+        String apsiSdbFile = "/tmp/apsi_sdb_" + sanitizedTaskId;
+        String apsiQueryFile = "/tmp/apsi_query_" + sanitizedTaskId + ".csv";
+        String apsiOutputFile = "/tmp/apsi_output_" + sanitizedTaskId + ".csv";
+
+        String inputPath = requireParam(params, "inputPath");
+        String keyColumn = requireParam(params, "keyColumn");
+        String labelColumns = requireParam(params, "labelColumns");
+        String[] labelArr = labelColumns.split(",");
+        // 去掉空白（"customer_id, age, annual_income" 也能工作）
+        String[] labelArrTrimmed = java.util.Arrays.stream(labelArr)
+            .map(String::trim).filter(s -> !s.isEmpty()).toArray(String[]::new);
+        String firstLabel = labelArrTrimmed.length > 0 ? labelArrTrimmed[0] : keyColumn;
+        String queryValue = requireParam(params, "queryValue");
+        int numPerQuery = intParam(params, "numPerQuery", 1);
+        int labelMaxLen = intParam(params, "labelMaxLen", 256);
+
+        // link_config 的两端端口；sender/receiver 各占一个，避免端口冲突
+        String serverIp = resolveNodeIp(serverNode, "server");
+        String clientIp = resolveNodeIp(clientNode, "client");
+        int senderLinkPort = derivePort(taskId, 55000) % 1000 + 50000;
+        int receiverLinkPort = derivePort(taskId, 56000) % 1000 + 51000;
+        String senderLinkAddr = serverIp + ":" + senderLinkPort;
+        String receiverLinkAddr = clientIp + ":" + receiverLinkPort;
+        log.info("【APSI】server={} ({}), client={} ({}), link: sender={} receiver={}",
+            serverNodeId, serverIp, clientNodeId, clientIp, senderLinkAddr, receiverLinkAddr);
+
+        // ===== Step 1: server 端预处理 CSV / params / query =====
+        // 估计 sender 集合规模（取一个小值 256，APSI params 16M 级别对小数据仍兼容；精度不影响功能）。
+        int senderSizeHint = Math.max(64, Math.min(1 << 18, parseLineCountBestEffort(serverNode, inputPath, 256)));
+        int receiverSizeHint = Math.max(1, numPerQuery);
+        // label_bytes ≈ labelMaxLen 字节（上限 256 字节；SecretFlow APSI 默认 32）
+        int labelBytes = Math.max(1, Math.min(256, labelMaxLen));
+        String apsiParamsJson = buildApsiParamsJson(senderSizeHint, receiverSizeHint, labelBytes);
+        logStage(taskId, "apsi", "Step1 预处理: 抽出 key+label, 写 params, 写 query (senderSizeHint="
+            + senderSizeHint + ", labelBytes=" + labelBytes + ")");
+        String prepScript = buildApsiPrepScript(inputPath, keyColumn, labelArrTrimmed,
+            apsiInputFile, apsiParamsJson, apsiParamsFile, queryValue, apsiQueryFile);
+        String prepJobId = agentClient.submitJob(serverNode.getfEndpoint(), prepScript, taskId + "-prep");
+        Result prepResult = waitForJobByAgent(prepJobId, serverNode.getfEndpoint(), taskId + "-prep", "prep");
+        if (!prepResult.success) {
+            return objectMapper.writeValueAsString(errorResult(taskId, "FAILED",
+                "APSI 预处理失败: " + prepResult.error));
+        }
+        logStage(taskId, "apsi", "Step1 预处理完成");
+
+        // ===== Step 2: server 端 sender_setup (离线) =====
+        Map<String, Object> setupParams = new LinkedHashMap<>();
+        setupParams.put(PirCodeGenerator.PARAM_PIR_TYPE, PirCodeGenerator.PROTOCOL_APSI);
+        setupParams.put(PirCodeGenerator.PARAM_PHASE, "setup");
+        setupParams.put(PirCodeGenerator.PARAM_SELF_PARTY, PirCodeGenerator.PARTY_BOB);
+        setupParams.put(PirCodeGenerator.PARAM_SERVER_DATA_PATH, inputPath);
+        setupParams.put(PirCodeGenerator.PARAM_APSI_INPUT_FILE, apsiInputFile);
+        setupParams.put(PirCodeGenerator.PARAM_APSI_PARAMS_FILE, apsiParamsFile);
+        setupParams.put(PirCodeGenerator.PARAM_APSI_SDB_FILE, apsiSdbFile);
+
+        log.info("【APSI】Step2 sender_setup on server (offline)");
+        logStage(taskId, "apsi", "Step2 sender_setup: server=" + serverNodeId);
+        PirRunner.Result setupResult = pirRunner.run(serverNode.getfEndpoint(), taskId + "-setup",
+            setupParams, PirRunner.RunMode.SETUP, PirRunner.PirProtocol.APSI);
+        if (!setupResult.isSuccess()) {
+            return objectMapper.writeValueAsString(errorResult(taskId, "FAILED",
+                "APSI sender_setup 失败: " + setupResult.parseError()));
+        }
+        logStage(taskId, "apsi", "Step2 sender_setup 完成");
+
+        // ===== Step 2.5: 不需要单独同步：ray-node 数据卷独立，server 的 /tmp 对 client 不可见。
+        //   改方案：在 Step 3 的 receiver 脚本里**内联**写入 params.json + query.csv 到 client 本地，
+        //   然后再调用 psi-main。详 buildApsiReceiverInlineScript。
+
+        // ===== Step 3: sender_online (server) + receiver (client) 并发 2PC =====
+        Map<String, Object> senderOnlineParams = new LinkedHashMap<>();
+        senderOnlineParams.put(PirCodeGenerator.PARAM_PIR_TYPE, PirCodeGenerator.PROTOCOL_APSI);
+        senderOnlineParams.put(PirCodeGenerator.PARAM_PHASE, "query");
+        senderOnlineParams.put(PirCodeGenerator.PARAM_SELF_PARTY, PirCodeGenerator.PARTY_BOB);
+        senderOnlineParams.put(PirCodeGenerator.PARAM_APSI_SDB_FILE, apsiSdbFile);
+        senderOnlineParams.put(PirCodeGenerator.PARAM_SENDER_LINK_ADDR, senderLinkAddr);
+        senderOnlineParams.put(PirCodeGenerator.PARAM_RECEIVER_LINK_ADDR, receiverLinkAddr);
+        String senderOnlineScript = pirRunner.buildScript(taskId + "-sender-online",
+            senderOnlineParams, PirRunner.RunMode.QUERY, PirRunner.PirProtocol.APSI);
+
+        Map<String, Object> receiverParams = new LinkedHashMap<>();
+        receiverParams.put(PirCodeGenerator.PARAM_PIR_TYPE, PirCodeGenerator.PROTOCOL_APSI);
+        receiverParams.put(PirCodeGenerator.PARAM_PHASE, "query");
+        receiverParams.put(PirCodeGenerator.PARAM_SELF_PARTY, PirCodeGenerator.PARTY_ALICE);
+        receiverParams.put(PirCodeGenerator.PARAM_APSI_QUERY_FILE, apsiQueryFile);
+        receiverParams.put(PirCodeGenerator.PARAM_APSI_OUTPUT_FILE, apsiOutputFile);
+        receiverParams.put(PirCodeGenerator.PARAM_APSI_PARAMS_FILE, apsiParamsFile);
+        receiverParams.put(PirCodeGenerator.PARAM_SENDER_LINK_ADDR, senderLinkAddr);
+        receiverParams.put(PirCodeGenerator.PARAM_RECEIVER_LINK_ADDR, receiverLinkAddr);
+        receiverParams.put(PirCodeGenerator.PARAM_LABEL_COLUMNS, labelColumns);
+        // 用内联版本：直接把 params.json + query.csv 写到 client 节点本地 /tmp，
+        // 跳过独立同步步骤（ray-node 数据卷相互不可见）。
+        String receiverScript = buildApsiReceiverInlineScript(taskId + "-receiver",
+            keyColumn, labelArrTrimmed,
+            apsiParamsFile, apsiQueryFile, apsiOutputFile,
+            apsiParamsJson, queryValue, receiverParams, PirRunner.PirProtocol.APSI);
+
+        log.info("【APSI】Step3 提交 sender_online (server) + receiver (client)");
+        logStage(taskId, "apsi", "Step3 提交 sender_online (server=" + serverNodeId + ")"
+            + " + receiver (client=" + clientNodeId + ")");
+        String senderOnlineJobId = agentClient.submitJob(serverNode.getfEndpoint(),
+            senderOnlineScript, taskId + "-sender-online");
+        // receiver 脚本内自带 sender 端口可达性探测（最多等 90s），这里不需要再 sleep
+        String receiverJobId = agentClient.submitJob(clientNode.getfEndpoint(),
+            receiverScript, taskId + "-receiver");
+
+        // 双方都等到终态
+        SimpleJob senderOnlineJob = new SimpleJob(serverNode.getfEndpoint(), senderOnlineJobId);
+        SimpleJob receiverJob = new SimpleJob(clientNode.getfEndpoint(), receiverJobId);
+        waitForBothSimpleJobs(taskId, senderOnlineJob, receiverJob, pirTimeoutMs);
+
+        if (!receiverJob.isSucceeded()) {
+            return objectMapper.writeValueAsString(errorResult(taskId, "FAILED",
+                "APSI receiver 失败: status=" + receiverJob.status + ", error=" + receiverJob.error));
+        }
+        if (!senderOnlineJob.isSucceeded()) {
+            return objectMapper.writeValueAsString(errorResult(taskId, "FAILED",
+                "APSI sender_online 失败: status=" + senderOnlineJob.status + ", error=" + senderOnlineJob.error));
+        }
+
+        // ===== Step 4: 取结果 =====
+        logStage(taskId, "apsi", "Step4 读取 receiver 输出: " + apsiOutputFile);
+        byte[] outputBytes;
+        try {
+            outputBytes = agentClient.downloadTaskFile(clientNode.getfEndpoint(),
+                receiverJobId, apsiOutputFile);
+        } catch (Exception e) {
+            return objectMapper.writeValueAsString(errorResult(taskId, "FAILED",
+                "APSI 输出文件下载失败: " + e.getMessage()));
+        }
+        String outputContent = outputBytes == null ? "" : new String(outputBytes, java.nio.charset.StandardCharsets.UTF_8);
+        log.info("【APSI】receiver 输出内容:\n{}", outputContent);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("task_id", taskId);
+        result.put("protocol", params.getOrDefault("pirType", PirCodeGenerator.PROTOCOL_KEYWORD_PIR));
+        result.put("status", "ok");
+        result.put("setup_job_id", "ok");
+        result.put("sender_online_job_id", senderOnlineJobId);
+        result.put("receiver_job_id", receiverJobId);
+        result.put("sender_link_addr", senderLinkAddr);
+        result.put("receiver_link_addr", receiverLinkAddr);
+        result.put("output_file", apsiOutputFile);
+        result.put("output_content", outputContent);
+        result.put("message", "DIRECT/APSI 模式 PIR 任务执行成功");
+        return objectMapper.writeValueAsString(result);
+    }
+
+    /**
+     * 构造 APSI params JSON（仿 SecretFlow 16M-1-32.json 形态）。
+     * <p>对小数据集（senderSizeHint / receiverSizeHint < 1M）足够——APSI 的 params 决定 SEAL 同态参数；
+     * 我们的 query 是单关键字，receiver_size_hint=1，因此 16M 级别的 table_params 也安全可跑（poly_modulus_degree=8192）。</p>
+     * <p><strong>重要约束</strong>（psi-main 抛异常时会给出明确 message）：</p>
+     * <ol>
+     *   <li>{@code ps_low_degree <= max_items_per_bin}</li>
+     *   <li>{@code query_powers} 中所有元素必须 ≤ {@code ps_low_degree}，或者是 {@code ps_low_degree + 1} 的整数倍</li>
+     * </ol>
+     * <p>之前用了 SecretFlow 自带的 16M-1-32.json 拷过来的 query_powers（[1,4,10,...,1555]）配合
+     * ps_low_degree=44 直接被 APSI 拒绝 —— 1555 > 44 且不是 45 的倍数。本方法重新生成合规配置。</p>
+     */
+    private String buildApsiParamsJson(int senderSizeHint, int receiverSizeHint, int labelBytes) {
+        int maxItemsPerBin = Math.max(64, Math.min(1304, senderSizeHint / 4 + 64));
+        Map<String, Object> tableParams = new LinkedHashMap<>();
+        tableParams.put("hash_func_count", 3);
+        tableParams.put("table_size", 4096);
+        tableParams.put("max_items_per_bin", maxItemsPerBin);
+
+        Map<String, Object> itemParams = new LinkedHashMap<>();
+        itemParams.put("felts_per_item", 4);
+
+        // ps_low_degree ≤ max_items_perBin；query_powers 中所有元素 ≤ ps_low_degree，或为 (ps_low_degree+1) 的整数倍。
+        int psLowDegree = Math.min(64, maxItemsPerBin);
+        // 全 ≤ psLowDegree 的 11 个 query powers（覆盖低频+高频）
+        List<Integer> queryPowers = new java.util.ArrayList<>();
+        for (int p : new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 22, 33, 44, 64}) {
+            if (p <= psLowDegree && queryPowers.size() < 11) {
+                queryPowers.add(p);
+            }
+        }
+        if (queryPowers.size() < 2) {
+            queryPowers = java.util.Arrays.asList(1, 2, 3, 4, 5);
+        }
+
+        Map<String, Object> queryParams = new LinkedHashMap<>();
+        queryParams.put("ps_low_degree", psLowDegree);
+        queryParams.put("query_powers", queryPowers);
+
+        Map<String, Object> sealParams = new LinkedHashMap<>();
+        sealParams.put("plain_modulus_bits", 26);
+        sealParams.put("poly_modulus_degree", 8192);
+        sealParams.put("coeff_modulus_bits", java.util.Arrays.asList(50, 50, 50, 38, 30));
+
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("table_params", tableParams);
+        root.put("item_params", itemParams);
+        root.put("query_params", queryParams);
+        root.put("seal_params", sealParams);
+        try {
+            return objectMapper.writeValueAsString(root);
+        } catch (Exception e) {
+            throw new RuntimeException("构造 APSI params JSON 失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 构造 APSI 预处理的 Python 脚本（一次性在 server 节点上运行）：
+     * <ol>
+     *   <li>从 input_path（多列 CSV）抽出 key_column 与第一列 label，去掉 header，写到 apsi_input_file（item,label 格式）。</li>
+     *   <li>把 apsi_params_json 写到 apsi_params_file。</li>
+     *   <li>把 query_value 写到 apsi_query_file（无 header，单行）。</li>
+     * </ol>
+     */
+    private String buildApsiPrepScript(String inputPath, String keyColumn, String[] labelColumns,
+                                       String apsiInputFile, String apsiParamsJson, String apsiParamsFile,
+                                       String queryValue, String apsiQueryFile) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("#!/usr/bin/env python3\n");
+        sb.append("import os, sys, csv, base64\n");
+        sb.append("INPUT_PATH = ").append(py(inputPath)).append("\n");
+        sb.append("KEY_COLUMN = ").append(py(keyColumn)).append("\n");
+        sb.append("LABEL_COLUMNS = ").append(pyList(labelColumns)).append("\n");
+        sb.append("APSI_INPUT_FILE = ").append(py(apsiInputFile)).append("\n");
+        sb.append("APSI_PARAMS_JSON = ").append(py(apsiParamsJson)).append("\n");
+        sb.append("APSI_PARAMS_FILE = ").append(py(apsiParamsFile)).append("\n");
+        sb.append("APSI_QUERY_FILE = ").append(py(apsiQueryFile)).append("\n");
+        sb.append("QUERY_VALUE = ").append(py(queryValue)).append("\n");
+        sb.append("os.makedirs(os.path.dirname(APSI_INPUT_FILE), exist_ok=True)\n");
+        sb.append("os.makedirs(os.path.dirname(APSI_PARAMS_FILE), exist_ok=True)\n");
+        sb.append("os.makedirs(os.path.dirname(APSI_QUERY_FILE), exist_ok=True)\n");
+        sb.append("count = 0\n");
+        sb.append("# 用二进制写文件，强制 LF(\\n) 行结束符。APSI 的 ApsiCsvReader 对 CRLF(\\r\\n) 不友好，\n");
+        sb.append("# 会报 'invalid header key,value'。直接用 bytes 写最稳。\n");
+        sb.append("with open(INPUT_PATH, 'r', encoding='utf-8', errors='replace', newline='') as fin:\n");
+        sb.append("    reader = csv.DictReader(fin)\n");
+        sb.append("    if KEY_COLUMN not in reader.fieldnames:\n");
+        sb.append("        print(f'[prep] FAIL: KEY_COLUMN={KEY_COLUMN!r} not in CSV header {reader.fieldnames}', flush=True); sys.exit(1)\n");
+        sb.append("    missing = [c for c in LABEL_COLUMNS if c not in reader.fieldnames]\n");
+        sb.append("    if missing:\n");
+        sb.append("        print(f'[prep] FAIL: LABEL_COLUMNS={missing!r} not in CSV header {reader.fieldnames}', flush=True); sys.exit(1)\n");
+        sb.append("    # APSI SenderDB 端 CSV 必须有 'key,value' header（psi-main 内置 ApsiCsvReader 强制要求），\n");
+        sb.append("    # 否则会抛 'invalid header' 异常。value 列把 LABEL_COLUMNS 多个字段用 '|' 拼接后 Base64 编码，\n");
+        sb.append("    # 避免 label 值本身包含 '|' 时导致接收端拆分错误。接收端先 Base64 解码再按 '|' 拆分。\n");
+        sb.append("    # 注意：不能用逗号做分隔符——Arrow CSV reader 把 'key,v1,v2' 视为 3 列而非 key+value 两列，\n");
+        sb.append("    # csv.writer 自动处理 RFC 4180 引号，字段含逗号时会加双引号包裹。\n");
+        sb.append("    with open(APSI_INPUT_FILE, 'w', encoding='utf-8', newline='') as fout:\n");
+        sb.append("        writer = csv.writer(fout, lineterminator='\\n')\n");
+        sb.append("        writer.writerow(['key', 'value'])\n");
+        sb.append("        for row in reader:\n");
+        sb.append("            k = (row.get(KEY_COLUMN) or '').strip()\n");
+        sb.append("            if not k: continue\n");
+        sb.append("            vals = [(row.get(c) or '').strip() for c in LABEL_COLUMNS]\n");
+        sb.append("            v = base64.b64encode('|'.join(vals).encode('utf-8')).decode('ascii')\n");
+        sb.append("            writer.writerow([k, v])\n");
+        sb.append("            count += 1\n");
+        sb.append("print(f'[prep] wrote {count} rows to {APSI_INPUT_FILE}', flush=True)\n");
+        sb.append("with open(APSI_PARAMS_FILE, 'w', encoding='utf-8') as f:\n");
+        sb.append("    f.write(APSI_PARAMS_JSON)\n");
+        sb.append("print(f'[prep] wrote params to {APSI_PARAMS_FILE}', flush=True)\n");
+        sb.append("with open(APSI_QUERY_FILE, 'wb') as f:\n");
+        sb.append("    f.write(QUERY_VALUE.encode('utf-8') + b'\\n')\n");
+        sb.append("print(f'[prep] wrote query to {APSI_QUERY_FILE}', flush=True)\n");
+        sb.append("print('TDS_PIR_RESULT={\"status\":\"SUCCEEDED\",\"stage\":\"prep\",\"count\":' + str(count) + '}', flush=True)\n");
+        return sb.toString();
+    }
+
+    /**
+     * 构造 client 端同步脚本：把 params JSON + query 内容写到 client 节点的 /tmp 下，
+     * 因为 ray-node-1 与 ray-node-2 的 /tmp 是独立 docker volume 挂载，server 端生成的文件对 client 不可见。
+     * <p>全部内联进脚本：agent 的 submitJob 只接字符串脚本，不支持传文件。</p>
+     */
+    @SuppressWarnings("unused")
+    private String buildApsiClientSyncScript(String apsiParamsFile, String apsiQueryFile,
+                                              String apsiParamsJson, String queryValue) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("#!/usr/bin/env python3\n");
+        sb.append("import os, sys\n");
+        sb.append("APSI_PARAMS_FILE = ").append(py(apsiParamsFile)).append("\n");
+        sb.append("APSI_QUERY_FILE = ").append(py(apsiQueryFile)).append("\n");
+        sb.append("APSI_PARAMS_JSON = ").append(py(apsiParamsJson)).append("\n");
+        sb.append("QUERY_VALUE = ").append(py(queryValue)).append("\n");
+        sb.append("os.makedirs(os.path.dirname(APSI_PARAMS_FILE), exist_ok=True)\n");
+        sb.append("os.makedirs(os.path.dirname(APSI_QUERY_FILE), exist_ok=True)\n");
+        sb.append("with open(APSI_PARAMS_FILE, 'w', encoding='utf-8') as f:\n");
+        sb.append("    f.write(APSI_PARAMS_JSON)\n");
+        sb.append("print(f'[client-sync] wrote params to {APSI_PARAMS_FILE}', flush=True)\n");
+        sb.append("with open(APSI_QUERY_FILE, 'wb') as f:\n");
+        sb.append("    f.write(QUERY_VALUE.encode('utf-8') + b'\\n')\n");
+        sb.append("print(f'[client-sync] wrote query to {APSI_QUERY_FILE}', flush=True)\n");
+        sb.append("print('TDS_PIR_RESULT={\"status\":\"SUCCEEDED\",\"stage\":\"client-sync\"}', flush=True)\n");
+        return sb.toString();
+    }
+
+    /**
+     * 构造 client 端的 APSI receiver 启动脚本（内联版）：
+     * 1. 先把 params.json + query.csv 写到 client 本地 /tmp（绕开 ray-node 数据卷互不可见的问题）
+     * 2. 复用 PirRunner.renderJsonConfig 拿到 receiver 端的 psi-main config JSON，写到 /tmp
+     * 3. 调用 psi-main --config 执行
+     */
+    private String buildApsiReceiverInlineScript(String jobId,
+                                                 String keyColumn, String[] labelColumns,
+                                                 String apsiParamsFile, String apsiQueryFile, String apsiOutputFile,
+                                                 String apsiParamsJson, String queryValue,
+                                                 Map<String, Object> receiverParams, PirRunner.PirProtocol protocol) {
+        // 复用 PirRunner 生成 receiver 的 JSON config
+        String configFile = "/tmp/pir_config_" + jobId.replaceAll("[^A-Za-z0-9_-]", "_") + ".json";
+        String receiverJsonConfig = pirRunner.renderJsonConfig(jobId, receiverParams,
+            PirRunner.RunMode.QUERY, protocol);
+        String escapedReceiverJson = receiverJsonConfig.replace("\\", "\\\\").replace("\"", "\\\"");
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("#!/usr/bin/env python3\n");
+        sb.append("import subprocess, sys, base64\n");
+        sb.append("print(\"TDS_PIR_STARTED=1 jobId=").append(jobId).append(" mode=QUERY role=receiver_inline\")\n");
+        sb.append("\n");
+        sb.append("# 1. 写到本地 files\n");
+        sb.append("import os\n");
+        sb.append("os.makedirs(os.path.dirname('").append(apsiParamsFile).append("'), exist_ok=True)\n");
+        sb.append("with open('").append(apsiParamsFile).append("', 'w', encoding='utf-8') as f:\n");
+        sb.append("    f.write(").append(py(apsiParamsJson)).append(")\n");
+        sb.append("print('[receiver-inline] wrote params', flush=True)\n");
+        sb.append("os.makedirs(os.path.dirname('").append(apsiQueryFile).append("'), exist_ok=True)\n");
+        sb.append("with open('").append(apsiQueryFile).append("', 'wb') as fout:\n");
+        sb.append("    # receiver 端 entry.cc:175 只接受 UnlabeledData（单列），所以 query CSV 必须只有 1 列。\n");
+        sb.append("    fout.write(b'key\\n')\n");
+        sb.append("    fout.write(").append(py(queryValue)).append(".encode('utf-8'))\n");
+        sb.append("    fout.write(b'\\n')\n");
+        sb.append("print('[receiver-inline] wrote query', flush=True)\n");
+        sb.append("\n");
+        sb.append("with open('").append(configFile).append("', 'w') as f:\n");
+        sb.append("    f.write(\"").append(escapedReceiverJson).append("\")\n");
+        sb.append("# 4. 等 sender brpc 端口可达，避免 receiver 在 sender 起来前就启 psi-main 导致 RunReceiver abort\n");
+        sb.append("import json as _json\n");
+        sb.append("import socket as _socket\n");
+        sb.append("import time as _time\n");
+        sb.append("_cfg = _json.loads(open('").append(configFile).append("').read())\n");
+        sb.append("_sender_host_port = None\n");
+        sb.append("for _p in _cfg.get('link_config', {}).get('parties', []):\n");
+        sb.append("    if _p.get('id') == 'sender':\n");
+        sb.append("        _sender_host_port = _p.get('host')\n");
+        sb.append("        break\n");
+        sb.append("if _sender_host_port and ':' in _sender_host_port:\n");
+        sb.append("    _sender_host, _sender_port = _sender_host_port.rsplit(':', 1)\n");
+        sb.append("    _sender_port = int(_sender_port)\n");
+        sb.append("    _deadline = _time.time() + 90\n");
+        sb.append("    _ok = False\n");
+        sb.append("    while _time.time() < _deadline:\n");
+        sb.append("        try:\n");
+        sb.append("            with _socket.create_connection((_sender_host, _sender_port), timeout=2):\n");
+        sb.append("                _ok = True\n");
+        sb.append("                break\n");
+        sb.append("        except Exception:\n");
+        sb.append("            _time.sleep(1)\n");
+        sb.append("    print('[receiver-inline] sender port reachable:', _ok, 'at', _sender_host_port, flush=True)\n");
+        sb.append("    if not _ok:\n");
+        sb.append("        print('TDS_PIR_ERROR={\"taskId\":\"").append(jobId).append("\",\"exitCode\":408,\"msg\":\"sender port not reachable\"}', flush=True)\n");
+        sb.append("        sys.exit(408)\n");
+        sb.append("    # sender brpc 端口可达后，多给一点时间让 sender 完成 OPRF key 加载\n");
+        sb.append("    _time.sleep(3)\n");
+        sb.append("else:\n");
+        sb.append("    print('[receiver-inline] no sender host found in config, proceed', flush=True)\n");
+        sb.append("\n");
+        sb.append("cmd = \"/usr/local/bin/psi-main --config ").append(configFile).append("\"\n");
+        sb.append("print('[receiver-inline] running:', cmd, flush=True)\n");
+        sb.append("proc = subprocess.run(cmd, shell=True)\n");
+        sb.append("print('[receiver-inline] psi-main exit code:', proc.returncode, flush=True)\n");
+        sb.append("EXIT_CODE = proc.returncode\n");
+        sb.append("if EXIT_CODE == 0:\n");
+        sb.append("    # APSI 原生输出的 header 是 'key,value'，value 列是 Base64 编码的 '|' 拼接多列数据。\n");
+        sb.append("    # 这里把输出改写成正确的字段名：先 Base64 解码，再按 '|' 拆分，得到 keyColumn + (LABEL_COLUMNS 去掉重复的)。\n");
+        sb.append("    _KEY_COLUMN = ").append(py(keyColumn)).append("\n");
+        sb.append("    _LABEL_COLS = ").append(pyList(labelColumns)).append("\n");
+        sb.append("    _raw = open('").append(apsiOutputFile).append("', 'rb').read().decode('utf-8', errors='replace')\n");
+        sb.append("    _lines = _raw.strip().split('\\n')\n");
+        sb.append("    if len(_lines) >= 2 and _lines[0] == 'key,value':\n");
+        sb.append("        _data_line = _lines[1].rstrip('\\r\\n')\n");
+        sb.append("        _sep_idx = _data_line.find(',')\n");
+        sb.append("        if _sep_idx >= 0:\n");
+        sb.append("            _k = _data_line[:_sep_idx]\n");
+        sb.append("            _v = _data_line[_sep_idx+1:].replace('\\x00', '').strip()\n");
+        sb.append("            _decoded = base64.b64decode(_v.encode('ascii')).decode('utf-8')\n");
+        sb.append("            _vals = _decoded.split('|')\n");
+        sb.append("            _out_label_cols = [c for c in _LABEL_COLS if c != _KEY_COLUMN]\n");
+        sb.append("            _new_header = ','.join([_KEY_COLUMN] + _out_label_cols)\n");
+        sb.append("            _new_data = _k + ',' + ','.join(_vals)\n");
+        sb.append("            with open('").append(apsiOutputFile).append("', 'w', encoding='utf-8', newline='') as _fout:\n");
+        sb.append("                _fout.write(_new_header + '\\n')\n");
+        sb.append("                _fout.write(_new_data + '\\n')\n");
+        sb.append("            print('[receiver-inline] rewritten output header:', _new_header, flush=True)\n");
+        sb.append("    print(\"TDS_PIR_RESULT={\\\"taskId\\\":\\\"").append(jobId).append("\\\",\\\"status\\\":\\\"SUCCEEDED\\\",\\\"outputPath\\\":\\\"")
+            .append(apsiOutputFile).append("\\\"}\")\n");
+        sb.append("else:\n");
+        sb.append("    print(\"TDS_PIR_ERROR={\\\"taskId\\\":\\\"").append(jobId).append("\\\",\\\"exitCode\\\":\" + str(EXIT_CODE) + \"}\")\n");
+        sb.append("sys.exit(EXIT_CODE)\n");
+        return sb.toString();
+    }
+
+    private String py(String value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("APSI prep 脚本序列化失败: " + value, e);
+        }
+    }
+
+    /**
+     * 把 String[] 转成 Python list 字面量，例如 ["a","b","c"]，用于嵌入生成的 Python 脚本。
+     */
+    private String pyList(String[] values) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(py(values[i]));
+        }
+        sb.append("]");
+        return sb.toString();
+    }
+
+    /**
+     * 尽力估计 sender 行数：直接读 CSV 头一行后数 wc -l。不阻塞时返回 -1 表示未知。
+     */
+    private int parseLineCountBestEffort(TbNode node, String csvPath, int defaultValue) {
+        // 不引入新的 agent 调用：构造一个轻量 Python 脚本同步跑一次。失败时返回 defaultValue。
+        try {
+            String script = "#!/usr/bin/env python3\n"
+                + "import os, sys\n"
+                + "p = " + py(csvPath) + "\n"
+                + "if not os.path.exists(p):\n"
+                + "    print('-1'); sys.exit(0)\n"
+                + "n = 0\n"
+                + "with open(p, 'r', encoding='utf-8', errors='replace') as f:\n"
+                + "    for _ in f: n += 1\n"
+                + "print(max(0, n - 1))\n";
+            String jobId = agentClient.submitJob(node.getfEndpoint(), script, "wc-" + System.currentTimeMillis());
+            Result r = waitForJobByAgent(jobId, node.getfEndpoint(), "wc", "wc");
+            if (r.success && r.result != null) {
+                try { return Math.max(1, Integer.parseInt(r.result.trim().split("\\s+")[0])); }
+                catch (NumberFormatException nfe) { return defaultValue; }
+            }
+            return defaultValue;
+        } catch (Exception e) {
+            log.warn("parseLineCountBestEffort 失败: {}", e.getMessage());
+            return defaultValue;
+        }
+    }
+
+    /**
+     * 简化版单作业等待（直接复用 agent 轮询，结果封装为内部 Result）。
+     */
+    private Result waitForJobByAgent(String jobId, String endpoint, String taskId, String role) {
+        long deadline = System.currentTimeMillis() + Math.min(pirTimeoutMs, 120_000L);
+        int consecutiveFailures = 0;
+        while (System.currentTimeMillis() < deadline) {
+            if (Boolean.TRUE.equals(CANCEL_FLAGS.get(taskId))) {
+                try { agentClient.stopJob(endpoint, jobId); } catch (Exception ignore) {}
+                return new Result(false, null, "PIR 任务已取消", -1);
+            }
+            try {
+                IAgentClient.TaskStatus status = agentClient.getTaskStatus(endpoint, jobId);
+                if (status == null) { consecutiveFailures++; continue; }
+                consecutiveFailures = 0;
+                String state = status.getStatus();
+                if ("SUCCEEDED".equals(state)) {
+                    return new Result(true, status.getResult(), null, 0, null);
+                } else if ("FAILED".equals(state)) {
+                    return new Result(false, null, status.getError() != null ? status.getError() : "作业失败", -1, status.getError());
+                } else if ("STOPPED".equals(state)) {
+                    return new Result(false, null, "作业被停止", -1, null);
+                }
+            } catch (Exception e) {
+                consecutiveFailures++;
+                if (consecutiveFailures >= 5) {
+                    return new Result(false, null, "连续查询失败 " + consecutiveFailures + " 次", -1, e.getMessage());
+                }
+            }
+            try { Thread.sleep(pollIntervalMs); }
+            catch (InterruptedException ie) { Thread.currentThread().interrupt(); return new Result(false, null, "等待被中断", -1, null); }
+        }
+        return new Result(false, null, "PIR执行超时", -1, null);
+    }
+
+    /**
+     * 双方等待：任一失败立刻停掉另一方。
+     */
+    private void waitForBothSimpleJobs(String taskId, SimpleJob a, SimpleJob b, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        int round = 0;
+        java.util.List<SimpleJob> jobs = java.util.Arrays.asList(a, b);
+        while (System.currentTimeMillis() < deadline) {
+            round++;
+            for (SimpleJob job : jobs) {
+                if (job.isTerminal()) continue;
+                try {
+                    IAgentClient.TaskStatus s = agentClient.getTaskStatus(job.endpoint, job.jobId);
+                    if (s != null) job.update(s);
+                } catch (Exception e) {
+                    log.warn("[APSI轮询] {} 查询失败: {}", job.role, e.getMessage());
+                }
+            }
+            log.info("[APSI轮询] #{} sender_online={} receiver={}", round, a.status, b.status);
+            if (Boolean.TRUE.equals(CANCEL_FLAGS.get(taskId))) {
+                stopQuietlyAgent(a); stopQuietlyAgent(b); return;
+            }
+            if (a.isTerminal() && b.isTerminal()) return;
+            SimpleJob failed = a.isFailed() ? a : (b.isFailed() ? b : null);
+            if (failed != null) {
+                SimpleJob counterpart = failed == a ? b : a;
+                log.error("[APSI轮询] {} 失败 status={}，停掉 {}", failed.role, failed.status, counterpart.role);
+                stopQuietlyAgent(counterpart);
+                return;
+            }
+            try { Thread.sleep(pollIntervalMs); }
+            catch (InterruptedException ie) { Thread.currentThread().interrupt(); return; }
+        }
+        for (SimpleJob job : jobs) {
+            if (!job.isTerminal()) { job.markTimeout(); stopQuietlyAgent(job); }
+        }
+    }
+
+    private void stopQuietlyAgent(SimpleJob job) {
+        if (job == null || job.isTerminal()) return;
+        try { agentClient.stopJob(job.endpoint, job.jobId); job.markStopped(); }
+        catch (Exception e) { log.warn("停止 {} 失败: {}", job.role, e.getMessage()); }
+    }
+
+    /**
+     * 简易 Result 包装（避免复用 PartyJob 字段混淆）。
+     */
+    private static class Result {
+        final boolean success;
+        final String result;
+        final String error;
+        final int exitCode;
+        final String rawError;
+        Result(boolean success, String result, String error, int exitCode) {
+            this(success, result, error, exitCode, error);
+        }
+        Result(boolean success, String result, String error, int exitCode, String rawError) {
+            this.success = success; this.result = result; this.error = error;
+            this.exitCode = exitCode; this.rawError = rawError;
+        }
+    }
+
+    /**
+     * 简易 Job 句柄（用于 sender_online + receiver 双方轮询）。
+     */
+    private static class SimpleJob {
+        final String endpoint;
+        final String jobId;
+        final String role;
+        String status = "SUBMITTED";
+        String result;
+        String error;
+        SimpleJob(String endpoint, String jobId) {
+            this.endpoint = endpoint; this.jobId = jobId;
+            this.role = jobId.contains("sender") ? "sender_online" : "receiver";
+        }
+        void update(IAgentClient.TaskStatus s) {
+            this.status = s.getStatus();
+            this.result = s.getResult();
+            this.error = s.getError();
+        }
+        boolean isSucceeded() { return "SUCCEEDED".equals(status); }
+        boolean isFailed() { return "FAILED".equals(status) || "STOPPED".equals(status) || "UNREACHABLE".equals(status); }
+        boolean isTerminal() { return isSucceeded() || isFailed() || "TIMEOUT".equals(status); }
+        void markTimeout() { this.status = "TIMEOUT"; }
+        void markStopped() { this.status = "STOPPED"; }
     }
 
     // ============================================================
