@@ -1,4 +1,10 @@
 -- Datar连接器数据库初始化脚本
+-- 强制客户端连接字符集为 utf8mb4，防止中文写入时的 Mojibake
+SET NAMES utf8mb4;
+SET character_set_client = utf8mb4;
+SET character_set_connection = utf8mb4;
+SET character_set_results = utf8mb4;
+
 CREATE DATABASE IF NOT EXISTS datar DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE datar;
 
@@ -87,25 +93,6 @@ CREATE TABLE IF NOT EXISTS tb_order (
     KEY idx_seller_tenant_id (f_seller_tenant_id),
     KEY idx_status (f_status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表';
-
--- 工单表
-CREATE TABLE IF NOT EXISTS tb_work_order (
-    f_id VARCHAR(32) PRIMARY KEY COMMENT '主键ID',
-    f_order_id VARCHAR(32) NOT NULL COMMENT '订单ID',
-    f_work_order_type VARCHAR(32) NOT NULL COMMENT '工单类型：DATA_SERVICE/SANDBOX/PRIVACY_COMPUTE',
-    f_work_order_code VARCHAR(64) NOT NULL COMMENT '工单编码',
-    f_status INT DEFAULT 1 COMMENT '状态：1-待处理 2-处理中 3-已完成 4-失败 5-已取消',
-    f_input_params TEXT COMMENT '输入参数JSON',
-    f_output_result TEXT COMMENT '输出结果JSON',
-    f_error_message TEXT COMMENT '错误信息',
-    f_tenant_id VARCHAR(32) COMMENT '租户ID',
-    f_create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    f_update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    f_delete_mark INT DEFAULT 0 COMMENT '删除标记：0-未删 1-已删',
-    UNIQUE KEY uk_work_order_code (f_work_order_code),
-    KEY idx_order_id (f_order_id),
-    KEY idx_status (f_status)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工单表';
 
 -- 交付任务表
 CREATE TABLE IF NOT EXISTS tb_delivery_task (
@@ -275,6 +262,3 @@ ALTER TABLE tb_order ADD COLUMN f_seller_space_id VARCHAR(32) DEFAULT NULL COMME
 CREATE INDEX idx_order_buyer_space_id ON tb_order(f_buyer_space_id);
 CREATE INDEX idx_order_seller_space_id ON tb_order(f_seller_space_id);
 
--- 工单表添加 spaceId
-ALTER TABLE tb_work_order ADD COLUMN f_space_id VARCHAR(32) DEFAULT NULL COMMENT '数据空间ID' AFTER f_tenant_id;
-CREATE INDEX idx_work_order_space_id ON tb_work_order(f_space_id);

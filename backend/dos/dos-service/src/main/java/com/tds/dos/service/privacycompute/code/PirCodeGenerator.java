@@ -56,6 +56,14 @@ public class PirCodeGenerator implements ICodeGenerator {
     public static final String PARAM_CLIENT_OUTPUT_PATH = "clientOutputPath"; // client 端的 PIR 结果 CSV
     public static final String PARAM_SETUP_DONE_MARKER = "setupDoneMarker";
     public static final String PARAM_QUERY_DONE_MARKER = "queryDoneMarker";
+    // ==================== APSI (psi-main 二进制) 新参数 ====================
+    public static final String PARAM_APSI_INPUT_FILE = "apsiInputFile";       // 预处理后的 item,label CSV（无 header）
+    public static final String PARAM_APSI_PARAMS_FILE = "apsiParamsFile";     // APSI params JSON（table_params 等）
+    public static final String PARAM_APSI_SDB_FILE = "apsiSdbFile";           // SenderDB 输出/输入路径
+    public static final String PARAM_APSI_QUERY_FILE = "apsiQueryFile";       // receiver 的查询 CSV（无 header）
+    public static final String PARAM_APSI_OUTPUT_FILE = "apsiOutputFile";     // receiver 的结果输出 CSV
+    public static final String PARAM_SENDER_LINK_ADDR = "senderLinkAddr";     // link_config 中 sender 的 host:port
+    public static final String PARAM_RECEIVER_LINK_ADDR = "receiverLinkAddr"; // link_config 中 receiver 的 host:port
 
     // ==================== 角色常量 ====================
     // 旧角色（SealPIR/APSI 时代）：alice=client、bob=server
@@ -136,13 +144,12 @@ public class PirCodeGenerator implements ICodeGenerator {
 
         String[] labelColumns = labelColumnsStr != null ? labelColumnsStr.split(",") : new String[0];
 
+        // psi-main 二进制（protobuf JSON 解析）严格按 LaunchConfig schema 校验，**拒绝未知顶层字段**。
+        // 不要写 task_id / protocol / self_party / generate_time 等额外字段，否则 protobuf 拒绝解析。
         Map<String, Object> config = new LinkedHashMap<>();
-        config.put("task_id", taskId);
-        config.put("protocol", pirType);
-        config.put("self_party", selfParty);
-        config.put("generate_time", LocalDateTime.now().toString());
 
         if (PROTOCOL_SEALPIR.equalsIgnoreCase(pirType)) {
+            // SealPIR 走 psi-main 的旧路径（保留兼容），配置形态与 APSI 不同：顶层 run_mode + setup/query 子树。
             if (PHASE_SETUP.equals(phase)) {
                 config.put("run_mode", "setup");
                 buildSealPirSetup(config, taskId, serverDataPath, keyColumn, labelColumns,
@@ -152,12 +159,41 @@ public class PirCodeGenerator implements ICodeGenerator {
                 buildSealPirQuery(config, taskId, keyColumn, queryColumn, queryValue, oprfKeyPath);
             }
         } else if (PROTOCOL_APSI.equalsIgnoreCase(pirType)) {
+            // APSI 严格按 psi-main 二进制的 LaunchConfig protobuf schema：
+            //   SETUP  → apsi_sender_config（离线，无需 self_link_party/link_config）
+            //   QUERY + selfParty=server  → apsi_sender_config + link_config + self_link_party=sender（2PC）
+            //   QUERY + selfParty=client  → apsi_receiver_config + link_config + self_link_party=receiver（2PC）
+            String apsiInputFile = str(params, PARAM_APSI_INPUT_FILE);
+            String apsiParamsFile = str(params, PARAM_APSI_PARAMS_FILE);
+            String apsiSdbFile = str(params, PARAM_APSI_SDB_FILE);
+            String apsiQueryFile = str(params, PARAM_APSI_QUERY_FILE);
+            String apsiOutputFile = str(params, PARAM_APSI_OUTPUT_FILE);
+            String senderLinkAddr = str(params, PARAM_SENDER_LINK_ADDR);
+            String receiverLinkAddr = str(params, PARAM_RECEIVER_LINK_ADDR);
+
             if (PHASE_SETUP.equals(phase)) {
-                config.put("run_mode", "setup");
-                buildApsiSetup(config, taskId, serverDataPath, keyColumn, labelColumns, oprfKeySavePath);
+                if (apsiInputFile == null) apsiInputFile = serverDataPath;
+                if (apsiParamsFile == null || apsiSdbFile == null) {
+                    throw new IllegalArgumentException("APSI SETUP 需要 apsiParamsFile 和 apsiSdbFile");
+                }
+                buildApsiSenderSetup(config, params, apsiInputFile, apsiParamsFile, apsiSdbFile);
+            } else if (PARTY_BOB.equals(selfParty) || "sender".equals(selfParty)) {
+                if (apsiSdbFile == null || senderLinkAddr == null || receiverLinkAddr == null) {
+                    throw new IllegalArgumentException("APSI sender_online 需要 apsiSdbFile/senderLinkAddr/receiverLinkAddr");
+                }
+                buildApsiSenderOnline(config, params, apsiSdbFile, senderLinkAddr, receiverLinkAddr);
+            } else if (PARTY_ALICE.equals(selfParty) || "receiver".equals(selfParty)) {
+                if (apsiQueryFile == null || apsiOutputFile == null || apsiParamsFile == null) {
+                    throw new IllegalArgumentException("APSI receiver 需要 apsiQueryFile/apsiOutputFile/apsiParamsFile");
+                }
+                if (senderLinkAddr == null || receiverLinkAddr == null) {
+                    throw new IllegalArgumentException("APSI receiver 需要 senderLinkAddr/receiverLinkAddr");
+                }
+                buildApsiReceiver(config, params, apsiQueryFile, apsiOutputFile, apsiParamsFile,
+                    senderLinkAddr, receiverLinkAddr);
             } else {
-                config.put("run_mode", "query");
-                buildApsiQuery(config, taskId, keyColumn, queryColumn, queryValue, oprfKeyPath);
+                throw new IllegalArgumentException("APSI phase=" + phase + " + selfParty=" + selfParty
+                    + " 不支持（selfParty 仅支持 server/bob 或 client/alice）");
             }
         } else {
             throw new IllegalArgumentException("不支持的 PIR 协议: " + pirType + "，仅支持 SealPIR/APSI/KEYWORD_PIR_LABELED_PSI");
@@ -195,29 +231,89 @@ public class PirCodeGenerator implements ICodeGenerator {
         config.put("query", query);
     }
 
-    private void buildApsiSetup(Map<String, Object> config, String taskId,
-                                String serverDataPath, String keyColumn,
-                                String[] labelColumns, String oprfKeySavePath) {
-        Map<String, Object> setup = new LinkedHashMap<>();
-        setup.put("data_path", serverDataPath);
-        setup.put("key_column", keyColumn);
-        setup.put("label_columns", labelColumns);
-        if (oprfKeySavePath != null) {
-            setup.put("oprf_key_save_path", oprfKeySavePath);
-        }
-        config.put("setup", setup);
+    /**
+     * APSI sender_setup（离线 phase）：把 item,label CSV 预处理成 SenderDB，写到 sdb_out_file。
+     * <p>对应 SecretFlow psi-main 二进制的 apsi_sender_setup.json 格式：</p>
+     * <pre>
+     * { "apsi_sender_config": { source_file, params_file, sdb_out_file, save_db_only, compress } }
+     * </pre>
+     * <p>注意：psi-main 二进制的 LaunchConfig protobuf 严格校验，<strong>仅接受这 5 个字段</strong>。
+     * 写 log_level / silent / log_file / nonce_byte_count 都会被拒绝并报 "Launch config JSON string couldn't be parsed"。</p>
+     */
+    private void buildApsiSenderSetup(Map<String, Object> config, Map<String, Object> params,
+                                      String serverDataPath, String paramsFile, String sdbOutFile) {
+        Map<String, Object> apsiSenderConfig = new LinkedHashMap<>();
+        apsiSenderConfig.put("source_file", serverDataPath);
+        apsiSenderConfig.put("params_file", paramsFile);
+        apsiSenderConfig.put("sdb_out_file", sdbOutFile);
+        apsiSenderConfig.put("save_db_only", true);
+        apsiSenderConfig.put("compress", true);
+        config.put("apsi_sender_config", apsiSenderConfig);
     }
 
-    private void buildApsiQuery(Map<String, Object> config, String taskId,
-                                String keyColumn, String queryColumn,
-                                String queryValue, String oprfKeyPath) {
-        Map<String, Object> query = new LinkedHashMap<>();
-        query.put("query_column", queryColumn);
-        query.put("query_values", new String[]{queryValue});
-        if (oprfKeyPath != null) {
-            query.put("oprf_key_path", oprfKeyPath);
-        }
-        config.put("query", query);
+    /**
+     * APSI sender_online（2PC phase 的服务端）：从 sdb_file 加载 SenderDB，通过 link_config 与 receiver 通信。
+     * <p>对应 SecretFlow psi-main 二进制的 apsi_sender_online.json 格式：</p>
+     * <pre>
+     * { "apsi_sender_config": { db_file, log_level },
+     *   "link_config": { parties: [ {id, host}, {id, host} ] },
+     *   "self_link_party": "sender" }
+     * </pre>
+     */
+    private void buildApsiSenderOnline(Map<String, Object> config, Map<String, Object> params,
+                                       String sdbFile, String senderLinkAddr, String receiverLinkAddr) {
+        Map<String, Object> apsiSenderConfig = new LinkedHashMap<>();
+        apsiSenderConfig.put("db_file", sdbFile);
+        config.put("apsi_sender_config", apsiSenderConfig);
+
+        config.put("link_config", buildLinkConfig(params, senderLinkAddr, receiverLinkAddr));
+        config.put("self_link_party", "sender");
+    }
+
+    /**
+     * APSI receiver（2PC phase 的客户端）：从 query_file 读关键字，输出到 output_file，通过 link_config 与 sender 通信。
+     * <p>对应 SecretFlow psi-main 二进制的 apsi_receiver.json 格式：</p>
+     * <pre>
+     * { "apsi_receiver_config": { query_file, output_file, params_file, log_level },
+     *   "link_config": { parties: [ {id, host}, {id, host} ] },
+     *   "self_link_party": "receiver" }
+     * </pre>
+     */
+    private void buildApsiReceiver(Map<String, Object> config, Map<String, Object> params,
+                                   String queryFile, String outputFile, String paramsFile,
+                                   String senderLinkAddr, String receiverLinkAddr) {
+        Map<String, Object> apsiReceiverConfig = new LinkedHashMap<>();
+        apsiReceiverConfig.put("query_file", queryFile);
+        apsiReceiverConfig.put("output_file", outputFile);
+        apsiReceiverConfig.put("params_file", paramsFile);
+        config.put("apsi_receiver_config", apsiReceiverConfig);
+
+        config.put("link_config", buildLinkConfig(params, senderLinkAddr, receiverLinkAddr));
+        config.put("self_link_party", "receiver");
+    }
+
+    /**
+     * 构造 APSI link_config（两方：sender + receiver）。
+     * <p>PsiCodeGenerator 期望的入参：</p>
+     * <ul>
+     *   <li>PARAM_SENDER_LINK_ADDR — sender 监听地址（host:port）</li>
+     *   <li>PARAM_RECEIVER_LINK_ADDR — receiver 监听地址（host:port）</li>
+     * </ul>
+     */
+    private Map<String, Object> buildLinkConfig(Map<String, Object> params,
+                                                String senderLinkAddr, String receiverLinkAddr) {
+        Map<String, Object> linkConfig = new LinkedHashMap<>();
+        List<Map<String, Object>> parties = new ArrayList<>();
+        Map<String, Object> senderParty = new LinkedHashMap<>();
+        senderParty.put("id", "sender");
+        senderParty.put("host", senderLinkAddr);
+        parties.add(senderParty);
+        Map<String, Object> receiverParty = new LinkedHashMap<>();
+        receiverParty.put("id", "receiver");
+        receiverParty.put("host", receiverLinkAddr);
+        parties.add(receiverParty);
+        linkConfig.put("parties", parties);
+        return linkConfig;
     }
 
     // ===================================================================
@@ -422,15 +518,19 @@ public class PirCodeGenerator implements ICodeGenerator {
             // 实测客户端启动慢 30s，server 端的 gRPC 在 60s 内 DEADLINE_EXCEEDED，整个 setup 失败。
             // 解决：server 端关闭 waiting，client 端保留 waiting 让它主动等 server ready。
             code.append("        # server 端：生成 OPRF 密钥 → 启动 SPU → 跑 pir_setup → 保活等 client query\n");
+            code.append("        print('[server] step1: ensure_oprf_key', flush=True)\n");
             code.append("        _ensure_oprf_key()\n");
+            code.append("        print('[server] step2: sf.init (cross-silo gRPC handshake, no-wait mode)', flush=True)\n");
             code.append("        sf.init(\n");
             code.append("            cluster_config=CLUSTER_CONFIG,\n");
             code.append("            ray_mode=False,\n");
             code.append("            log_to_driver=False,\n");
             code.append("            enable_waiting_for_other_parties_ready=False,\n");
             code.append("        )\n");
+            code.append("        print('[server] step3: sf.SPU() create SPU cluster', flush=True)\n");
             code.append("        spu_device = sf.SPU(SPU_CLUSTER_DEF)\n");
             code.append("        normalized = _normalize_csv(SERVER_DATA_PATH)\n");
+            code.append("        print('[server] step4: pir_setup()', flush=True)\n");
             code.append("        spu_device.pir_setup(\n");
             code.append("            server=PARTY_SERVER,\n");
             code.append("            input_path=normalized,\n");
@@ -442,6 +542,7 @@ public class PirCodeGenerator implements ICodeGenerator {
             code.append("            label_max_len=LABEL_MAX_LEN,\n");
             code.append("            bucket_size=1,  # 1.10.0b1 必填位置参数；>1 会切分数据桶\n");
             code.append("        )\n");
+            code.append("        print('[server] step5: pir_setup completed, entering keepalive', flush=True)\n");
             code.append("        # setup 完成后保持运行（保活）——client 端 pir_query 会单独跑通。\n");
             code.append("        # SecretFlow 1.10.0b1 在跨容器 PRODUCTION 模式下，server 端 pir_setup 期间 SPU\n");
             code.append("        # 集群被占用，spu_device.pir_query() SERVER_ONLINE 无法启动，会死锁。\n");
@@ -456,21 +557,33 @@ public class PirCodeGenerator implements ICodeGenerator {
             // ---------------- Client QUERY ----------------
             // 注意：client 需要调用 pir_query 与 server 协作完成查询协议。
             code.append("        # client 端：写查询 CSV → 启动 SPU → pir_query 与 server 协作\n");
+            code.append("        print('[client] step1: write query csv', flush=True)\n");
             code.append("        _write_query_csv()\n");
+            code.append("        print('[client] step2: sf.init (cross-silo gRPC handshake)', flush=True)\n");
             code.append("        sf.init(cluster_config=CLUSTER_CONFIG, ray_mode=False, log_to_driver=False)\n");
+            code.append("        print('[client] step3: sf.SPU() create SPU cluster', flush=True)\n");
             code.append("        spu_device = sf.SPU(SPU_CLUSTER_DEF)\n");
             code.append("        normalized_query = _normalize_csv(QUERY_INPUT_PATH)\n");
             code.append("        os.makedirs(os.path.dirname(CLIENT_OUTPUT_PATH), exist_ok=True)\n");
+            code.append("        print('[client] step4: pir_query() — waiting for server SPU to come online', flush=True)\n");
             code.append("        # secretflow==1.10.0b1 签名（PyPI 上唯一带 pir_setup/pir_query 的版本）：\n");
             code.append("        # pir_query(server, client, server_setup_path, client_key_columns, client_input_path, client_output_path)\n");
-            code.append("        spu_device.pir_query(\n");
-            code.append("            server=PARTY_SERVER,\n");
-            code.append("            client=PARTY_CLIENT,\n");
-            code.append("            server_setup_path=SETUP_PATH,\n");
-            code.append("            client_key_columns=[KEY_COLUMN],\n");
-            code.append("            client_input_path=normalized_query,\n");
-            code.append("            client_output_path=CLIENT_OUTPUT_PATH,\n");
-            code.append("        )\n");
+            code.append("        try:\n");
+            code.append("            spu_device.pir_query(\n");
+            code.append("                server=PARTY_SERVER,\n");
+            code.append("                client=PARTY_CLIENT,\n");
+            code.append("                server_setup_path=SETUP_PATH,\n");
+            code.append("                client_key_columns=[KEY_COLUMN],\n");
+            code.append("                client_input_path=normalized_query,\n");
+            code.append("                client_output_path=CLIENT_OUTPUT_PATH,\n");
+            code.append("            )\n");
+            code.append("            print('[client] step5: pir_query returned, output at ' + CLIENT_OUTPUT_PATH, flush=True)\n");
+            code.append("        except Exception as pir_exc:\n");
+            code.append("            # 把 SF 内部异常明确化（之前只打到 stderr 末尾 2000 字符）\n");
+            code.append("            print(f'[client] pir_query raised {type(pir_exc).__name__}: {pir_exc}', flush=True)\n");
+            code.append("            # APSI 在跨容器 PRODUCTION 模式下偶发死锁（gRPC deadline），异常栈会被\n");
+            code.append("            # 顶层 except 再次捕获；这里只 print 一行 hint 方便日志定位。\n");
+            code.append("            raise\n");
         } else if (PARTY_SERVER.equals(selfParty) && PHASE_QUERY.equals(phase)) {
             // ---------------- Server QUERY (备援) ----------------
             // pir_query 是 MPC，server 端调用一次维持 SPU 连接也行。
@@ -584,8 +697,11 @@ public class PirCodeGenerator implements ICodeGenerator {
             return "selfParty不能为空";
         }
         String normalizedSelfParty = selfParty.toLowerCase(Locale.ROOT);
-        if (!PARTY_ALICE.equals(normalizedSelfParty) && !PARTY_BOB.equals(normalizedSelfParty)) {
-            return "selfParty只能是alice或bob，当前值: " + selfParty;
+        // APSI 在 query 阶段额外接受 server/client 语义化角色名（PirTaskExecutor 传入）；
+        // SealPIR 仍要求 alice/bob（由 buildSealPir* 决定哪个是 sender）。
+        if (!PARTY_ALICE.equals(normalizedSelfParty) && !PARTY_BOB.equals(normalizedSelfParty)
+            && !PARTY_SERVER.equals(normalizedSelfParty) && !PARTY_CLIENT.equals(normalizedSelfParty)) {
+            return "selfParty只能是alice/bob/server/client，当前值: " + selfParty;
         }
 
         String phase = str(params, PARAM_PHASE);
@@ -594,15 +710,20 @@ public class PirCodeGenerator implements ICodeGenerator {
         }
 
         if (PHASE_SETUP.equals(phase)) {
-            if (str(params, PARAM_SERVER_DATA_PATH) == null) {
-                return "serverDataPath不能为空";
-            }
-            if (str(params, PARAM_KEY_COLUMN) == null) {
-                return "keyColumn不能为空";
+            if (str(params, PARAM_SERVER_DATA_PATH) == null && str(params, PARAM_APSI_INPUT_FILE) == null) {
+                return "serverDataPath / apsiInputFile 不能为空";
             }
         } else if (PHASE_QUERY.equals(phase)) {
-            if (str(params, PARAM_QUERY_VALUE) == null) {
-                return "queryValue不能为空";
+            // APSI 协议下 sender/bob 端走 sender_online（只需要 sdb_file），receiver/alice 端走 receiver（需要 query）。
+            // 旧校验要求所有 query 阶段都要 queryValue / apsiQueryFile，对 sender 端不合理，单独豁免。
+            if (PROTOCOL_APSI.toLowerCase(Locale.ROOT).equals(normalizedPirType)
+                && (PARTY_BOB.equals(normalizedSelfParty) || "sender".equals(normalizedSelfParty))) {
+                if (str(params, PARAM_APSI_SDB_FILE) == null) {
+                    return "APSI sender_online 需要 apsiSdbFile";
+                }
+            } else if (str(params, PARAM_QUERY_VALUE) == null
+                && str(params, PARAM_APSI_QUERY_FILE) == null) {
+                return "queryValue / apsiQueryFile 不能为空";
             }
         } else {
             return "phase必须是setup或query，当前值: " + phase;

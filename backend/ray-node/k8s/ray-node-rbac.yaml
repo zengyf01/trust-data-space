@@ -1,0 +1,36 @@
+---
+# ServiceAccount for ray-node pods
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ray-node
+  namespace: default
+
+---
+# ClusterRole to read pod info (for self-discovery)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ray-node-reader
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list", "watch"]
+
+---
+# ClusterRoleBinding for ray-node ServiceAccount
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ray-node-reader-binding
+subjects:
+- kind: ServiceAccount
+  name: ray-node
+  namespace: default
+roleRef:
+  kind: ClusterRole
+  name: ray-node-reader
+  apiGroup: rbac.authorization.k8s.io

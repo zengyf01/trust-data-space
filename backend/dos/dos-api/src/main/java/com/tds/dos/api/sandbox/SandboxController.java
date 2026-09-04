@@ -23,7 +23,6 @@ public class SandboxController {
      */
     @PostMapping("/create")
     public ApiResponse<?> createSandbox(@RequestBody Map<String, Object> params) {
-        String workOrderId = (String) params.get("workOrderId");
         String image = (String) params.get("image");
         Integer cpu = params.get("cpu") != null ? Integer.parseInt(params.get("cpu").toString()) : 2;
         Integer memoryMB = params.get("memoryMB") != null ? Integer.parseInt(params.get("memoryMB").toString()) : 4096;
@@ -31,7 +30,7 @@ public class SandboxController {
         String sourceUrl = (String) params.get("sourceUrl");
 
         Map<String, Object> result = sandboxService.createSandbox(
-            workOrderId, image, cpu, memoryMB, workDir, sourceUrl);
+            image, cpu, memoryMB, workDir, sourceUrl);
         return ApiResponse.success(result);
     }
 

@@ -46,6 +46,16 @@ public interface IAgentClient {
     String submitJob(String agentEndpoint, String script, String taskId);
 
     /**
+     * 提交任务到Ray集群执行（可选择跳过Ray状态检查）
+     * @param agentEndpoint Agent HTTP地址（任务提交到的节点）
+     * @param script Python脚本内容
+     * @param taskId 任务ID
+     * @param skipRayCheck 若为true，则Ray未运行时也允许提交任务（用于APSI等不依赖Ray的纯计算任务）
+     * @return 任务提交成功返回jobId
+     */
+    String submitJob(String agentEndpoint, String script, String taskId, boolean skipRayCheck);
+
+    /**
      * 查询任务状态
      * @param agentEndpoint Agent HTTP地址
      * @param jobId 任务ID

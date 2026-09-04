@@ -9,15 +9,9 @@ const routes = [
   },
   {
     path: '/',
-    redirect: '/workorder'
+    redirect: '/privacy'
   },
   // DOS 交付管理
-  {
-    path: '/workorder',
-    name: 'WorkOrder',
-    component: () => import('../views/WorkOrder.vue'),
-    meta: { requiresAuth: true }
-  },
   {
     path: '/sandbox',
     name: 'Sandbox',
@@ -128,7 +122,7 @@ router.beforeEach((to, from, next) => {
     next('/login')
   } else if (to.path === '/login' && token) {
     // 已登录访问登录页，跳转到首页
-    next('/workorder')
+    next('/privacy')
   } else {
     next()
   }

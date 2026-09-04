@@ -3,6 +3,13 @@
 -- 首次启动时由 mysql 容器 /docker-entrypoint-initdb.d 自动执行
 -- ============================================================
 
+-- 关键：把客户端连接字符集固定为 utf8mb4，
+-- 防止 MySQL 8.0 默认 latin1 连接把中文写入成 Mojibake（乱码）。
+SET NAMES utf8mb4;
+SET character_set_client = utf8mb4;
+SET character_set_connection = utf8mb4;
+SET character_set_results = utf8mb4;
+
 -- 创建所有数据库
 CREATE DATABASE IF NOT EXISTS tds    DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE DATABASE IF NOT EXISTS dos    DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

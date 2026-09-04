@@ -260,14 +260,15 @@ def get_ray_status():
     """查询Ray状态"""
     try:
         running = is_ray_running()
-        logger.info(f'查询Ray状态: 运行中={running}, 集群ID={state.current_cluster_id}, Ray地址={state.ray_head_address}')
+        ray_address = resolve_ray_head_address() if running else state.ray_head_address
+        logger.info(f'查询Ray状态: 运行中={running}, 集群ID={state.current_cluster_id}, Ray地址={ray_address}')
 
         return jsonify({
             'code': 200,
             'data': {
                 'running': running,
                 'clusterId': state.current_cluster_id,
-                'rayAddress': state.ray_head_address,
+                'rayAddress': ray_address,
                 'isHead': state.is_head,
                 'nodeIp': get_local_ip()
             },
@@ -288,12 +289,14 @@ def run_task():
         data = request.get_json() or {}
         script = data.get('script')
         task_id = data.get('taskId')
+        # skipRayCheck: 若为true，则Ray未运行时也允许提交任务（用于APSI等不依赖Ray的纯计算任务）
+        skip_ray_check = data.get('skipRayCheck', False)
 
         if not script:
             logger.error('任务提交失败: script不能为空')
             return jsonify({'code': 500, 'data': None, 'msg': 'script不能为空'}), 200
 
-        if not is_ray_running():
+        if not skip_ray_check and not is_ray_running():
             logger.error('任务提交失败: Ray未运行，请先启动Ray集群')
             return jsonify({'code': 500, 'data': None, 'msg': 'Ray未运行，请先启动Ray集群'}), 200
 
@@ -521,6 +524,30 @@ def is_ray_running():
         return False
 
 
+def resolve_ray_head_address():
+    """获取Ray Head地址。
+
+    state.ray_head_address 只在通过 /agent/ray/start-head 或 start-worker 启动Ray时
+    才会写入内存。若Ray是由容器entrypoint直接启动的（agent重启后同理），内存状态为空，
+    此时回退读取 Ray 自己维护的 /tmp/ray/ray_current_cluster（内容形如 172.20.0.7:6379）。
+    """
+    if state.ray_head_address:
+        return state.ray_head_address
+
+    try:
+        with open('/tmp/ray/ray_current_cluster', 'r', encoding='utf-8') as f:
+            gcs_address = f.read().strip()
+        if gcs_address:
+            address = gcs_address if gcs_address.startswith('ray://') else f'ray://{gcs_address}'
+            state.ray_head_address = address
+            logger.info(f'从 ray_current_cluster 恢复 Ray Head 地址: {address}')
+            return address
+    except Exception as e:
+        logger.warning(f'读取 ray_current_cluster 失败: {e}')
+
+    return None
+
+
 def get_local_ip():
     """获取本机IP地址"""
     try:
@@ -582,7 +609,7 @@ def execute_script(job_id, script, task_id):
         return
 
     # 3. 获取Ray Head地址
-    ray_address = state.ray_head_address
+    ray_address = resolve_ray_head_address()
     if not ray_address:
         task_info.status = 'FAILED'
         task_info.error = 'Ray Head地址未找到'
@@ -607,56 +634,73 @@ def execute_script(job_id, script, task_id):
     logger.info(f'以Ray Driver方式运行: {" ".join(cmd)}')
     logger.info(f'脚本路径: {script_path}')
 
+    # 给每个作业准备一个全量日志文件，便于 SIGABRT 等场景下保留完整 stderr/stdout。
+    # 之前 agent.py 直接 PIPE 拿 stdout/stderr，发生 SIGABRT 时 Python 进程被信号杀，
+    # communicate() 返回的 stderr 只有几行 gRPC 绑定日志，真正的崩溃栈丢失。
+    # 现在用文本文件落盘：进程退出后读文件拿全量日志，截断只发生在回报给 DOS 时。
+    full_log_path = f'/tmp/ray_job_{job_id}.log'
+
     try:
         # 用 Popen 而不是 run：把 process 对象存到 task_info.process，让 /agent/task/stop 真的能 terminate
         # subprocess.run 内部会等结束，外部拿不到 Popen，stopJob 永远只能改 status 杀不掉进程
+        # stdout/stderr 都重定向到同一个文件，保留时间顺序（不区分流）
+        log_fp = open(full_log_path, 'w', encoding='utf-8', buffering=1)  # line-buffered
         proc = subprocess.Popen(
             cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,  # merge stderr into stdout
             env=script_env,
             cwd='/tmp'
         )
         task_info.process = proc
-        logger.info(f'Python 进程已启动: jobId={job_id}, pid={proc.pid}')
+        logger.info(f'Python 进程已启动: jobId={job_id}, pid={proc.pid}, log={full_log_path}')
 
         try:
             # PIR/PSI 长任务（APSI pir_setup 处理 ~1500 行约 8-9 分钟，pir_query 还要 1-2 分钟）
             # 设为 30 分钟（1800s），与 dos-api 端 pirTimeoutMs=1800000ms 对齐。
-            stdout_bytes, stderr_bytes = proc.communicate(timeout=1800)
+            proc.wait(timeout=1800)
         except subprocess.TimeoutExpired:
             proc.kill()
-            stdout_bytes, stderr_bytes = proc.communicate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            log_fp.close()
             task_info.status = 'FAILED'
             task_info.error = '任务执行超时（>30 分钟），已强制 kill 进程'
             logger.error(f'任务 {job_id} 执行超时，已 kill pid={proc.pid}')
             return
+        # 进程退出后关闭日志文件，读取全量内容
+        log_fp.close()
         # communicate() 后 process 已结束，清空引用
         task_info.process = None
-        result = subprocess.CompletedProcess(cmd, proc.returncode, stdout_bytes, stderr_bytes)
 
-        if result.returncode == 0:
+        try:
+            with open(full_log_path, 'r', encoding='utf-8', errors='replace') as f:
+                stdout_text = f.read()
+        except Exception as e:
+            logger.error(f'读取日志文件失败 {full_log_path}: {e}')
+            stdout_text = ''
+
+        if proc.returncode == 0:
             task_info.status = 'SUCCEEDED'
             # 取 stdout 最后部分作为结果（避免过长）
-            stdout_text = result.stdout.decode('utf-8', errors='replace') if result.stdout else ''
             task_info.result = stdout_text[-5000:] if stdout_text else '(无输出)'
             logger.info(f'任务 {job_id} 执行成功')
             logger.info(f'任务 {job_id} 输出尾部: {task_info.result[-200:]}')
         else:
             task_info.status = 'FAILED'
-            # 完整记录 stdout 和 stderr，便于诊断
-            stdout_text = result.stdout.decode('utf-8', errors='replace') if result.stdout else ''
-            stderr_text = result.stderr.decode('utf-8', errors='replace') if result.stderr else ''
+            # 完整日志已落到 full_log_path；DOS API 报错的 error 字段只截取尾部避免 payload 过大，
+            # 但保留路径信息便于事后用 agent 的 /agent/file/download 接口拉完整日志。
             stdout_tail = stdout_text[-2000:] if stdout_text else '(空)'
-            stderr_tail = stderr_text[-2000:] if stderr_text else '(空)'
             task_info.error = (
-                f'任务执行失败 [returncode={result.returncode}]\n'
-                f'--- stdout (尾 2000 字符) ---\n{stdout_tail}\n'
-                f'--- stderr (尾 2000 字符) ---\n{stderr_tail}'
+                f'任务执行失败 [returncode={proc.returncode}]\n'
+                f'--- stdout/stderr (尾 2000 字符) ---\n{stdout_tail}\n'
+                f'完整日志: {full_log_path}'
             )
-            logger.error(f'任务 {job_id} 执行失败: returncode={result.returncode}')
-            logger.error(f'stderr: {stderr_tail}')
-            logger.error(f'stdout: {stdout_tail}')
+            logger.error(f'任务 {job_id} 执行失败: returncode={proc.returncode}')
+            logger.error(f'完整日志已写入: {full_log_path}')
+            logger.error(f'尾部内容: {stdout_tail}')
 
     except subprocess.TimeoutExpired:
         task_info.status = 'FAILED'
@@ -667,7 +711,7 @@ def execute_script(job_id, script, task_id):
         task_info.error = str(e)
         logger.error(f'任务 {job_id} 执行异常: {e}')
     finally:
-        # 清理临时文件
+        # 清理临时脚本文件（保留日志文件供事后诊断）
         try:
             if os.path.exists(script_path):
                 os.remove(script_path)

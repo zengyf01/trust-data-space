@@ -1,0 +1,96 @@
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ray-node
+  labels:
+    app: ray-node
+spec:
+  serviceName: ray-node
+  replicas: 3
+  selector:
+    matchLabels:
+      app: ray-node
+  template:
+    metadata:
+      labels:
+        app: ray-node
+    spec:
+      serviceAccountName: ray-node
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: ray-node
+        image: secretflow/ray-node:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8081
+          name: agent
+        - containerPort: 6379
+          name: ray-gcs
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: DOS_API_URL
+          value: "http://dos-api.default.svc:8080"
+        - name: AGENT_PORT
+          value: "8081"
+        - name: RAY_PORT
+          value: "6379"
+        command:
+        - /bin/bash
+        - -c
+        - |
+          # Auto-register to DOS using K8s DNS
+          # Wait for ray-node service to be available
+          sleep 5
+
+          # Register this pod as a node
+          NODE_ID="k8s-$(POD_NAMESPACE)-$(POD_NAME)"
+          NODE_NAME="$(POD_NAME)"
+
+          echo "Registering K8s node: $NODE_ID, IP: $POD_IP"
+
+          # Call DOS API to register
+          curl -s -X POST "http://dos-api:8080/api/dos/privacy/node/k8s/register" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"nodeName\": \"$NODE_NAME\",
+              \"podIP\": \"$POD_IP\",
+              \"namespace\": \"$(POD_NAMESPACE)\",
+              \"rayPort\": 6379
+            }"
+
+          echo "Node registered, starting agent..."
+
+          # Start the agent
+          cd /app
+          python agent.py
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8081
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8081
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: "2"
+            memory: "4Gi"
+          limits:
+            cpu: "4"
+            memory: "8Gi"

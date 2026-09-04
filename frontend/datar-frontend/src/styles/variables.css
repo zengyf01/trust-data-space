@@ -1,0 +1,253 @@
+/* ============================================
+   Trust Data Space - 统一设计系统
+   适用于：datar-frontend / dos-frontend / tds-frontend
+   ============================================ */
+
+/* ---- CSS 变量定义 ---- */
+:root {
+  /* 品牌主色 */
+  --tds-primary: #1677ff;
+  --tds-primary-hover: #4096ff;
+  --tds-primary-active: #0958d9;
+  --tds-primary-bg: #e6f4ff;
+
+  /* 功能色 */
+  --tds-success: #52c41a;
+  --tds-warning: #faad14;
+  --tds-error: #ff4d4f;
+  --tds-info: #8c8c8c;
+
+  /* 中性色 */
+  --tds-text-primary: #1f1f1f;
+  --tds-text-secondary: #595959;
+  --tds-text-tertiary: #8c8c8c;
+  --tds-text-quaternary: #bfbfbf;
+  --tds-border-color: #d9d9d9;
+  --tds-divider: #f0f0f0;
+
+  /* 背景色 */
+  --tds-bg-page: #f5f7fa;
+  --tds-bg-container: #ffffff;
+  --tds-bg-elevated: #fafafa;
+  --tds-bg-layout: #f0f2f5;
+
+  /* 阴影 */
+  --tds-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.03), 0 1px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px rgba(0, 0, 0, 0.02);
+  --tds-shadow-md: 0 3px 6px -4px rgba(0, 0, 0, 0.12), 0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 9px 28px 8px rgba(0, 0, 0, 0.05);
+  --tds-shadow-lg: 0 6px 16px -8px rgba(0, 0, 0, 0.08), 0 9px 28px 0 rgba(0, 0, 0, 0.05), 0 12px 48px 16px rgba(0, 0, 0, 0.03);
+
+  /* 圆角 */
+  --tds-radius-sm: 4px;
+  --tds-radius-md: 8px;
+  --tds-radius-lg: 12px;
+  --tds-radius-xl: 16px;
+
+  /* 字体 */
+  --tds-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+  --tds-font-size-xs: 12px;
+  --tds-font-size-sm: 13px;
+  --tds-font-size-base: 14px;
+  --tds-font-size-md: 15px;
+  --tds-font-size-lg: 16px;
+  --tds-font-size-xl: 20px;
+  --tds-font-size-xxl: 24px;
+  --tds-font-size-title: 30px;
+
+  /* 间距 */
+  --tds-spacing-xs: 4px;
+  --tds-spacing-sm: 8px;
+  --tds-spacing-md: 16px;
+  --tds-spacing-lg: 24px;
+  --tds-spacing-xl: 32px;
+  --tds-spacing-xxl: 48px;
+
+  /* 动画 */
+  --tds-transition-fast: 0.15s ease;
+  --tds-transition-normal: 0.3s ease;
+  --tds-transition-slow: 0.5s ease;
+
+  /* 布局 */
+  --tds-sidebar-width: 240px;
+  --tds-header-height: 64px;
+  --tds-tab-bar-height: 44px;
+}
+
+/* ---- 全局基础样式 ---- */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: var(--tds-font-family);
+  font-size: var(--tds-font-size-base);
+  color: var(--tds-text-primary);
+  background-color: var(--tds-bg-page);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ---- 滚动条美化 ---- */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.25);
+}
+
+/* ---- 卡片通用样式 ---- */
+.tds-card {
+  background: var(--tds-bg-container);
+  border-radius: var(--tds-radius-lg);
+  box-shadow: var(--tds-shadow-sm);
+  padding: var(--tds-spacing-lg);
+  transition: box-shadow var(--tds-transition-normal);
+}
+
+.tds-card:hover {
+  box-shadow: var(--tds-shadow-md);
+}
+
+/* ---- 页面容器 ---- */
+.tds-page-container {
+  min-height: calc(100vh - var(--tds-header-height) - var(--tds-tab-bar-height) - 48px);
+  padding: var(--tds-spacing-lg);
+}
+
+.tds-page-header {
+  margin-bottom: var(--tds-spacing-lg);
+}
+
+.tds-page-header h2 {
+  font-size: var(--tds-font-size-xl);
+  font-weight: 600;
+  color: var(--tds-text-primary);
+  margin-bottom: var(--tds-spacing-xs);
+}
+
+.tds-page-header p {
+  font-size: var(--tds-font-size-sm);
+  color: var(--tds-text-secondary);
+}
+
+/* ---- 搜索区域 ---- */
+.tds-search-area {
+  background: var(--tds-bg-container);
+  border-radius: var(--tds-radius-lg);
+  padding: var(--tds-spacing-md) var(--tds-spacing-lg);
+  margin-bottom: var(--tds-spacing-md);
+  box-shadow: var(--tds-shadow-sm);
+}
+
+/* ---- 表格区域 ---- */
+.tds-table-area {
+  background: var(--tds-bg-container);
+  border-radius: var(--tds-radius-lg);
+  padding: var(--tds-spacing-lg);
+  box-shadow: var(--tds-shadow-sm);
+}
+
+/* ---- 按钮组优化 ---- */
+.tds-btn-group {
+  display: flex;
+  gap: var(--tds-spacing-sm);
+  align-items: center;
+}
+
+/* ---- 状态标签 ---- */
+.tds-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border-radius: 10px;
+  font-size: var(--tds-font-size-xs);
+  font-weight: 500;
+}
+
+.tds-status-tag.success {
+  background: #f6ffed;
+  color: #52c41a;
+  border: 1px solid #b7eb8f;
+}
+
+.tds-status-tag.warning {
+  background: #fffbe6;
+  color: #d48806;
+  border: 1px solid #ffe58f;
+}
+
+.tds-status-tag.error {
+  background: #fff2f0;
+  color: #ff4d4f;
+  border: 1px solid #ffccc7;
+}
+
+.tds-status-tag.info {
+  background: #e6f4ff;
+  color: #1677ff;
+  border: 1px solid #91caff;
+}
+
+.tds-status-tag.default {
+  background: #fafafa;
+  color: #8c8c8c;
+  border: 1px solid #d9d9d9;
+}
+
+/* ---- 渐变背景工具类 ---- */
+.tds-gradient-primary {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+}
+
+.tds-gradient-blue {
+  background: linear-gradient(135deg, #1a73e8 0%, #0d47a1 100%);
+}
+
+.tds-gradient-cyan {
+  background: linear-gradient(135deg, #00bcd4 0%, #0097a7 100%);
+}
+
+.tds-gradient-green {
+  background: linear-gradient(135deg, #43a047 0%, #2e7d32 100%);
+}
+
+.tds-gradient-orange {
+  background: linear-gradient(135deg, #fb8c00 0%, #ef6c00 100%);
+}
+
+/* ---- 动画关键帧 ---- */
+@keyframes tds-fade-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes tds-slide-in-left {
+  from { opacity: 0; transform: translateX(-20px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes tds-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+.tds-animate-fade-in {
+  animation: tds-fade-in 0.3s ease-out forwards;
+}
+
+.tds-animate-slide-in {
+  animation: tds-slide-in-left 0.3s ease-out forwards;
+}

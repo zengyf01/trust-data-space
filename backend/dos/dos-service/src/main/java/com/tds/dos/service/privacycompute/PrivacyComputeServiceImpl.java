@@ -579,14 +579,21 @@ public class PrivacyComputeServiceImpl implements IPrivacyComputeService {
         try {
             Map<String, Object> result = objectMapper.readValue(task.getfResult(), Map.class);
             Map<String, Object> outputPaths = (Map<String, Object>) result.get("output_path");
-            if (outputPaths == null) {
-                throw new RuntimeException("任务结果不含 output_path，可能不是 PIR 任务");
+            if (outputPaths != null) {
+                // 兼容 PSI/UNION 多方结果结构：{client: path, server: path}
+                Object pathObj = outputPaths.get(normalized);
+                if (pathObj == null || "null".equals(String.valueOf(pathObj))) {
+                    throw new RuntimeException("任务结果缺少 party=" + normalized + " 的 output_path");
+                }
+                csvPath = String.valueOf(pathObj);
+            } else {
+                // 兼容 APSI/DIRECT 单输出文件结构：output_file 字段就是 receiver 端 CSV 路径
+                Object singleFile = result.get("output_file");
+                if (singleFile == null || "null".equals(String.valueOf(singleFile))) {
+                    throw new RuntimeException("任务结果不含 output_path/output_file，可能不是 PIR 任务");
+                }
+                csvPath = String.valueOf(singleFile);
             }
-            Object pathObj = outputPaths.get(normalized);
-            if (pathObj == null || "null".equals(String.valueOf(pathObj))) {
-                throw new RuntimeException("任务结果缺少 party=" + normalized + " 的 output_path");
-            }
-            csvPath = String.valueOf(pathObj);
         } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
             throw new RuntimeException("解析任务结果失败: " + e.getMessage(), e);
         }

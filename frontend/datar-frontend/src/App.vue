@@ -4,50 +4,105 @@
     <router-view v-if="route.path === '/login'" />
 
     <!-- 登录后布局 -->
-    <a-layout v-else style="min-height: 100vh">
+    <a-layout v-else class="main-layout">
+      <!-- 侧边栏 -->
       <a-layout-sider
-        theme="dark"
-        width="220"
-        style="overflow: auto; height: 100vh; position: fixed; left: 0; top: 0; bottom: 0"
+        :collapsed="collapsed"
+        collapsible
+        theme="light"
+        width="250"
+        :trigger="null"
+        class="sidebar"
+        @collapse="handleCollapse"
       >
-        <div style="height: 64px; line-height: 64px; text-align: center; color: white; font-size: 16px; font-weight: bold; border-bottom: 1px solid #333">
-          Datar连接器
+        <div class="sidebar-logo">
+          <div class="logo-icon" v-if="!collapsed">
+            <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect width="32" height="32" rx="8" fill="#1677ff"/>
+              <path d="M16 7L25 12.5V23.5L16 29L7 23.5V12.5L16 7Z" stroke="white" stroke-width="1.5" stroke-linejoin="round"/>
+              <path d="M16 16L25 12.5M16 16V29M16 16L7 12.5" stroke="white" stroke-width="1.5" stroke-linejoin="round"/>
+              <circle cx="16" cy="16" r="2.5" fill="white"/>
+            </svg>
+          </div>
+          <div class="logo-icon-small" v-else>
+            <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect width="32" height="32" rx="8" fill="#1677ff"/>
+              <circle cx="16" cy="16" r="6" stroke="white" stroke-width="2"/>
+            </svg>
+          </div>
+          <span class="logo-text" v-if="!collapsed">Datar连接器</span>
         </div>
+
         <a-menu
           v-model:selectedKeys="selectedKeys"
           v-model:openKeys="openKeys"
-          theme="dark"
           mode="inline"
           @click="handleMenuClick"
+          class="sidebar-menu"
           v-if="!menuLoading"
         >
           <a-sub-menu v-for="group in menuGroups" :key="group.key">
-            <template #title>
-              <span>
-                <component :is="getGroupIcon(group.icon)" />
-                <span>{{ group.label }}</span>
-              </span>
+            <template #icon>
+              <component :is="getGroupIcon(group.icon)" />
             </template>
+            <template #title>{{ group.label }}</template>
             <a-menu-item v-for="item in group.children" :key="item.key">
               {{ item.label }}
             </a-menu-item>
           </a-sub-menu>
         </a-menu>
-        <div v-else style="padding: 20px; text-align: center; color: #666">
-          加载中...
+        <div v-else class="menu-loading">
+          <a-spin size="small" />
         </div>
       </a-layout-sider>
-      <a-layout style="margin-left: 220px">
-        <a-layout-header style="background: #001529; padding: 0 24px; display: flex; align-items: center; justify-content: space-between">
-          <div style="color: white; font-size: 16px">连接器管理系统</div>
-          <div style="display: flex; align-items: center; gap: 16px">
-            <span style="color: #ccc; font-size: 14px">
-              {{ userInfo.realName || userInfo.username }}
-            </span>
-            <a-button type="link" style="color: #fff" @click="handleLogout">退出</a-button>
+
+      <!-- 右侧内容区 -->
+      <a-layout class="content-layout">
+        <!-- 顶栏 -->
+        <a-layout-header class="top-header">
+          <div class="header-left">
+            <button class="collapse-btn" @click="toggleCollapse">
+              <MenuUnfoldOutlined v-if="collapsed" />
+              <MenuFoldOutlined v-else />
+            </button>
+            <a-breadcrumb class="breadcrumb">
+              <a-breadcrumb-item>
+                <HomeOutlined /> 首页
+              </a-breadcrumb-item>
+              <a-breadcrumb-item v-if="currentMenu">{{ currentMenu }}</a-breadcrumb-item>
+            </a-breadcrumb>
+          </div>
+
+          <div class="header-right">
+            <div class="header-action">
+              <a-badge :count="3" dot>
+                <BellOutlined class="action-icon" />
+              </a-badge>
+            </div>
+            <a-dropdown>
+              <div class="user-info">
+                <a-avatar :size="32" class="user-avatar">
+                  {{ (userInfo.realName || userInfo.username || 'U').charAt(0).toUpperCase() }}
+                </a-avatar>
+                <span class="user-name">{{ userInfo.realName || userInfo.username }}</span>
+                <DownOutlined class="dropdown-arrow" />
+              </div>
+              <template #overlay>
+                <a-menu>
+                  <a-menu-item key="profile">
+                    <UserOutlined /> 个人中心
+                  </a-menu-item>
+                  <a-menu-divider />
+                  <a-menu-item key="logout" @click="handleLogout">
+                    <LogoutOutlined /> 退出登录
+                  </a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
           </div>
         </a-layout-header>
-        <!-- 访问历史 Tab 页签栏 -->
+
+        <!-- 标签页导航 -->
         <div v-if="visitedTabs.length > 0" class="tab-bar">
           <div class="tab-container">
             <div
@@ -56,18 +111,21 @@
               :class="['tab-item', { active: activeTab === tab.key }]"
               @click="handleTabChange(tab.key)"
             >
-              <span class="tab-icon">
-                <component :is="getIcon(tab.icon)" />
-              </span>
               <span class="tab-label">{{ tab.label }}</span>
               <span class="tab-close" @click.stop="removeTab(tab.key)">
-                <close-outlined />
+                <CloseOutlined />
               </span>
             </div>
           </div>
         </div>
-        <a-layout-content style="padding: 24px; min-height: calc(100vh - 64px)">
-          <router-view />
+
+        <!-- 主内容区 -->
+        <a-layout-content class="main-content">
+          <router-view v-slot="{ Component }">
+            <transition name="page-fade" mode="out-in">
+              <component :is="Component" />
+            </transition>
+          </router-view>
         </a-layout-content>
       </a-layout>
     </a-layout>
@@ -75,7 +133,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted, reactive } from 'vue'
+import { ref, watch, onMounted, computed, reactive } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
@@ -90,7 +148,13 @@ import {
   ApiOutlined,
   CloseOutlined,
   UserOutlined,
-  MonitorOutlined
+  MonitorOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  HomeOutlined,
+  BellOutlined,
+  DownOutlined,
+  LogoutOutlined
 } from '@ant-design/icons-vue'
 import menuApi from '@/api/menu'
 import organizationApi from '@/api/organization'
@@ -98,6 +162,7 @@ import organizationApi from '@/api/organization'
 const router = useRouter()
 const route = useRoute()
 
+const collapsed = ref(false)
 const userInfo = reactive({
   username: '',
   realName: ''
@@ -126,6 +191,12 @@ const iconMap = {
 
 const getIcon = (iconName) => iconMap[iconName] || FileTextOutlined
 const getGroupIcon = (iconName) => iconMap[iconName] || CloudServerOutlined
+
+// 当前菜单名称
+const currentMenu = computed(() => {
+  const found = findMenuItem(route.path)
+  return found?.item?.label || ''
+})
 
 // 默认菜单（API失败时的兜底）
 const defaultMenuGroups = [
@@ -169,13 +240,20 @@ const defaultMenuGroups = [
 // Datar前端有效的路由路径
 const validPaths = ['/datasource', '/catalog', '/product', '/order', '/user', '/role', '/dataspace']
 
+// 折叠侧边栏
+const toggleCollapse = () => {
+  collapsed.value = !collapsed.value
+}
+
+const handleCollapse = (val) => {
+  collapsed.value = val
+}
+
 // 加载菜单
 const loadMenus = async () => {
   try {
     const res = await menuApi.getMenuTree()
-    console.log('菜单数据:', res)
     if (res.code === 200 && res.data && res.data.length > 0) {
-      // 转换为 Ant Design Menu 格式，只保留有对应路由的菜单
       menuGroups.value = res.data
         .filter(group => group.fMenuType === 1)
         .map(group => ({
@@ -191,9 +269,8 @@ const loadMenus = async () => {
               fId: menu.fId
             }))
         }))
-        .filter(group => group.children.length > 0) // 过滤掉没有有效子菜单的分组
+        .filter(group => group.children.length > 0)
     } else {
-      console.warn('菜单数据为空，使用默认菜单')
       menuGroups.value = defaultMenuGroups
     }
   } catch (error) {
@@ -285,7 +362,6 @@ watch(
 
     selectedKeys.value = [path]
 
-    // 展开当前菜单所属的分组
     const found = findMenuItem(path)
     if (found && !openKeys.value.includes(found.groupKey)) {
       openKeys.value.push(found.groupKey)
@@ -314,92 +390,283 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.ant-layout-header {
+.main-layout {
+  min-height: 100vh;
+}
+
+/* ---- 侧边栏 ---- */
+.sidebar {
+  background: #fff !important;
+  border-right: 1px solid #f0f0f0;
+  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.04);
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 100;
+  overflow: auto;
+}
+
+.sidebar-logo {
   height: 64px;
-  line-height: 64px;
-}
-
-.tab-bar {
-  background: linear-gradient(to bottom, #fafafa, #f5f5f5);
-  border-bottom: 1px solid #e8e8e8;
-  padding: 8px 16px 0;
-}
-
-.tab-container {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.tab-item {
   display: flex;
   align-items: center;
-  padding: 6px 12px;
-  background: #fff;
-  border: 1px solid #d9d9d9;
-  border-radius: 6px 6px 0 0;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  font-size: 13px;
-  color: #666;
-  max-width: 160px;
-  position: relative;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 20px;
+  border-bottom: 1px solid #f5f5f5;
+  overflow: hidden;
 }
 
-.tab-item:hover {
-  background: #e6f7ff;
-  border-color: #40a9ff;
-  color: #40a9ff;
+.logo-icon svg,
+.logo-icon-small svg {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
 }
 
-.tab-item.active {
-  background: #1890ff;
-  border-color: #1890ff;
-  color: #fff;
+.logo-text {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1a1a1a;
+  white-space: nowrap;
+}
+
+.sidebar-menu {
+  border-right: none !important;
+  padding: 8px 0;
+}
+
+.sidebar-menu :deep(.ant-menu-submenu-title) {
+  margin: 4px 8px;
+  border-radius: 8px;
+  height: 44px;
+  line-height: 44px;
   font-weight: 500;
 }
 
-.tab-item.active::after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: #1890ff;
+.sidebar-menu :deep(.ant-menu-item) {
+  margin: 2px 8px 2px 24px;
+  border-radius: 8px;
+  height: 40px;
+  line-height: 40px;
 }
 
-.tab-icon {
+.menu-loading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 40px 0;
+}
+
+/* ---- 右侧内容区 ---- */
+.content-layout {
+  transition: margin-left 0.2s ease;
+  margin-left: 250px;
+  background: #f5f7fa;
+  min-height: 100vh;
+}
+
+.content-layout.ant-layout-collapsed + .content-layout {
+  margin-left: 80px;
+}
+
+/* ---- 顶栏 ---- */
+.top-header {
+  background: #fff !important;
+  padding: 0 24px !important;
+  height: 60px !important;
+  line-height: 60px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+  position: sticky;
+  top: 0;
+  z-index: 99;
+}
+
+.header-left {
   display: flex;
   align-items: center;
-  margin-right: 6px;
-  font-size: 12px;
+  gap: 16px;
 }
 
-.tab-label {
-  flex: 1;
+.collapse-btn {
+  width: 36px;
+  height: 36px;
+  border: none;
+  background: #f5f5f5;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #666;
+  font-size: 16px;
+  transition: all 0.2s;
+}
+
+.collapse-btn:hover {
+  background: #e6f4ff;
+  color: #1677ff;
+}
+
+.breadcrumb {
+  font-size: 14px;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.header-action {
+  cursor: pointer;
+  padding: 8px;
+  border-radius: 8px;
+  transition: all 0.2s;
+}
+
+.header-action:hover {
+  background: #f5f5f5;
+}
+
+.action-icon {
+  font-size: 18px;
+  color: #666;
+}
+
+.user-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 8px;
+  transition: all 0.2s;
+}
+
+.user-info:hover {
+  background: #f5f5f5;
+}
+
+.user-avatar {
+  background: linear-gradient(135deg, #1677ff, #0958d9) !important;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.user-name {
+  font-size: 14px;
+  color: #333;
+  max-width: 100px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.dropdown-arrow {
+  font-size: 11px;
+  color: #999;
+}
+
+/* ---- 标签页导航 ---- */
+.tab-bar {
+  background: #fff;
+  border-bottom: 1px solid #f0f0f0;
+  padding: 0 16px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+}
+
+.tab-container {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab-container::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  background: transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  font-size: 13px;
+  color: #666;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.tab-item:hover {
+  background: #f5f5f5;
+  color: #1677ff;
+}
+
+.tab-item.active {
+  background: #e6f4ff;
+  color: #1677ff;
+  font-weight: 500;
+  border-color: #91caff;
+}
+
+.tab-label {
+  user-select: none;
+}
+
 .tab-close {
   display: flex;
   align-items: center;
-  margin-left: 6px;
-  padding: 2px;
-  border-radius: 3px;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
   font-size: 10px;
-  opacity: 0.6;
+  opacity: 0.5;
   transition: all 0.2s;
 }
 
 .tab-close:hover {
   opacity: 1;
-  background: rgba(0, 0, 0, 0.1);
+  background: rgba(22, 119, 255, 0.15);
+  color: #1677ff;
 }
 
 .tab-item.active .tab-close:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.5);
+  color: #1677ff;
+}
+
+/* ---- 主内容区 ---- */
+.main-content {
+  padding: 20px;
+  min-height: calc(100vh - 102px);
+  background: #f5f7fa;
+}
+
+/* ---- 页面切换动画 ---- */
+.page-fade-enter-active,
+.page-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.page-fade-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.page-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
 }
 </style>

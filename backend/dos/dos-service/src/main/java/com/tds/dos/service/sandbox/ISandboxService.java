@@ -10,7 +10,6 @@ public interface ISandboxService {
 
     /**
      * 创建沙盒
-     * @param workOrderId 工单ID
      * @param image 镜像名称
      * @param cpu CPU核心数
      * @param memoryMB 内存MB
@@ -18,7 +17,7 @@ public interface ISandboxService {
      * @param sourceUrl 源代码URL（可选）
      * @return 沙盒信息
      */
-    Map<String, Object> createSandbox(String workOrderId, String image, int cpu, int memoryMB,
+    Map<String, Object> createSandbox(String image, int cpu, int memoryMB,
                                        String workDir, String sourceUrl);
 
     /**

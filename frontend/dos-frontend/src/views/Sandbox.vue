@@ -39,9 +39,6 @@
           width="600px"
         >
           <a-form :model="createForm" :label-col="{ span: 6 }" :wrapper-col="{ span: 16 }">
-            <a-form-item label="关联工单" required>
-              <a-input v-model:value="createForm.workOrderId" placeholder="请输入工单ID" />
-            </a-form-item>
             <a-form-item label="容器镜像" required>
               <a-input v-model:value="createForm.image" placeholder="请输入Docker镜像地址" />
             </a-form-item>
@@ -108,7 +105,6 @@ const selectedKeys = ref([])
 const createModalVisible = ref(false)
 const createLoading = ref(false)
 const createForm = ref({
-  workOrderId: '',
   image: 'jupyter/scipy-notebook:latest',
   cpu: 2,
   memoryMB: 4096,
@@ -144,7 +140,6 @@ const getStatusColor = (status) => {
 
 const showCreateModal = () => {
   createForm.value = {
-    workOrderId: '',
     image: 'jupyter/scipy-notebook:latest',
     cpu: 2,
     memoryMB: 4096,
@@ -155,10 +150,6 @@ const showCreateModal = () => {
 }
 
 const handleCreate = async () => {
-  if (!createForm.value.workOrderId) {
-    message.error('请输入关联工单ID')
-    return
-  }
   if (!createForm.value.image) {
     message.error('请输入容器镜像')
     return
@@ -167,7 +158,6 @@ const handleCreate = async () => {
   try {
     createLoading.value = true
     const response = await axios.post('/api/dos/sandbox/create', {
-      workOrderId: createForm.value.workOrderId,
       image: createForm.value.image,
       cpu: createForm.value.cpu,
       memoryMB: createForm.value.memoryMB,

@@ -1,7 +1,5 @@
 package com.tds.dos.service.sandbox;
 
-import com.tds.dos.dal.entity.TbWorkOrder;
-import com.tds.dos.dal.mapper.TbWorkOrderMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -16,16 +14,13 @@ public class SandboxServiceImpl implements ISandboxService {
     @Autowired
     private KataKubernetesClient kataClient;
 
-    @Autowired
-    private TbWorkOrderMapper workOrderMapper;
-
     private static final int DEFAULT_TIMEOUT_SECONDS = 120;
 
     @Override
-    public Map<String, Object> createSandbox(String workOrderId, String image, int cpu, int memoryMB,
+    public Map<String, Object> createSandbox(String image, int cpu, int memoryMB,
                                               String workDir, String sourceUrl) {
         // 生成Pod名称
-        String podName = "sandbox-" + workOrderId.substring(0, Math.min(8, workOrderId.length())) +
+        String podName = "sandbox-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) +
                          "-" + System.currentTimeMillis();
 
         // 调用K8s API创建Pod

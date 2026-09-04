@@ -156,12 +156,19 @@ public class AgentClientImpl implements IAgentClient {
 
     @Override
     public String submitJob(String agentEndpoint, String script, String taskId) {
+        return submitJob(agentEndpoint, script, taskId, false);
+    }
+
+    @Override
+    public String submitJob(String agentEndpoint, String script, String taskId, boolean skipRayCheck) {
         try {
             String url = agentEndpoint + "/agent/task/run";
-            Map<String, Object> body = Map.of(
-                "script", script,
-                "taskId", taskId
-            );
+            Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("script", script);
+            body.put("taskId", taskId);
+            if (skipRayCheck) {
+                body.put("skipRayCheck", true);
+            }
 
             HttpResponse<String> response = doPost(url, body);
             if (response.statusCode() == 200) {
@@ -176,7 +183,7 @@ public class AgentClientImpl implements IAgentClient {
                     throw new RuntimeException("Agent returned null data. Response: " + response.body());
                 }
                 String jobId = (String) data.get("jobId");
-                log.info("Submitted job {} to {}, jobId: {}", taskId, agentEndpoint, jobId);
+                log.info("Submitted job {} to {}, jobId: {}, skipRayCheck: {}", taskId, agentEndpoint, jobId, skipRayCheck);
                 return jobId;
             } else {
                 log.error("Failed to submit job to {}, status: {}, body: {}",

@@ -613,6 +613,34 @@ public class PrivacyComputeController {
         return ApiResponse.success(Map.of("nodeId", nodeId, "nodeName", nodeName.trim()));
     }
 
+    /**
+     * K8s节点注册（Pod内自动调用）
+     * Pod启动后通过ServiceAccount Token获取自身信息并注册到DOS
+     */
+    @PostMapping("/node/k8s/register")
+    public ApiResponse<?> registerK8sNode(@RequestBody Map<String, Object> params) {
+        String nodeName = (String) params.get("nodeName");
+        String podIP = (String) params.get("podIP");
+        String namespace = (String) params.getOrDefault("namespace", "default");
+        String rayPortStr = (String) params.getOrDefault("rayPort", "6379");
+        int rayPort = 6379;
+        try { rayPort = Integer.parseInt(rayPortStr.toString()); } catch (Exception e) {}
+
+        if (nodeName == null || nodeName.trim().isEmpty()) {
+            return ApiResponse.error("节点名称不能为空");
+        }
+        if (podIP == null || podIP.trim().isEmpty()) {
+            return ApiResponse.error("Pod IP不能为空");
+        }
+
+        // K8s模式下，endpoint使用 PodIP:8081（agent默认端口）
+        String endpoint = podIP + ":8081";
+        String nodeId = "k8s-" + namespace + "-" + nodeName;
+
+        String result = privacyComputeService.registerNode(nodeId, nodeName, endpoint, "K8S", rayPort);
+        return ApiResponse.success(Map.of("nodeId", nodeId, "result", result, "mode", "K8S"));
+    }
+
     // ==================== 数据源管理 ====================
 
     /**

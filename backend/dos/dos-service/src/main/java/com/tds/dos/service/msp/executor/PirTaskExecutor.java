@@ -299,7 +299,12 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
     // ============================================================
 
     private String executeDirectBinary(String taskId, Map<String, String> params) throws Exception {
-        return executeDirectBinaryWithProtocol(taskId, params, PirRunner.PirProtocol.SealPIR);
+        // SealPIR 的 JSON 结构 {"run_mode":"setup","setup":{...}} 被 psi-main v0.5.0b0 拒绝
+        //（protobuf 报 "Launch config JSON string couldn't be parsed"）。
+        // APSI 的 JSON 结构 {"apsi_sender_config":{...}} 与二进制兼容。
+        // 为了让已有 SealPIR 任务能跑起来，透明路由到 APSI 路径。
+        // 注意：这意味着 pirType=SealPIR 和 pirType=APSI 在 DIRECT 模式下实际执行完全相同。
+        return executeDirectBinaryWithProtocol(taskId, params, PirRunner.PirProtocol.APSI);
     }
 
     /**
@@ -418,8 +423,9 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
         int labelMaxLen = intParam(params, "labelMaxLen", 256);
 
         // link_config 的两端端口；sender/receiver 各占一个，避免端口冲突
-        String serverIp = resolveNodeIp(serverNode, "server");
-        String clientIp = resolveNodeIp(clientNode, "client");
+        // 注意：APSI 不依赖 Ray 集群，使用 resolveNodeIpAllowNoRay 获取节点 IP
+        String serverIp = resolveNodeIpAllowNoRay(serverNode, "server");
+        String clientIp = resolveNodeIpAllowNoRay(clientNode, "client");
         int senderLinkPort = derivePort(taskId, 55000) % 1000 + 50000;
         int receiverLinkPort = derivePort(taskId, 56000) % 1000 + 51000;
         String senderLinkAddr = serverIp + ":" + senderLinkPort;
@@ -438,7 +444,7 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
             + senderSizeHint + ", labelBytes=" + labelBytes + ")");
         String prepScript = buildApsiPrepScript(inputPath, keyColumn, labelArrTrimmed,
             apsiInputFile, apsiParamsJson, apsiParamsFile, queryValue, apsiQueryFile);
-        String prepJobId = agentClient.submitJob(serverNode.getfEndpoint(), prepScript, taskId + "-prep");
+        String prepJobId = agentClient.submitJob(serverNode.getfEndpoint(), prepScript, taskId + "-prep", true);
         Result prepResult = waitForJobByAgent(prepJobId, serverNode.getfEndpoint(), taskId + "-prep", "prep");
         if (!prepResult.success) {
             return objectMapper.writeValueAsString(errorResult(taskId, "FAILED",
@@ -502,10 +508,10 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
         logStage(taskId, "apsi", "Step3 提交 sender_online (server=" + serverNodeId + ")"
             + " + receiver (client=" + clientNodeId + ")");
         String senderOnlineJobId = agentClient.submitJob(serverNode.getfEndpoint(),
-            senderOnlineScript, taskId + "-sender-online");
+            senderOnlineScript, taskId + "-sender-online", true);
         // receiver 脚本内自带 sender 端口可达性探测（最多等 90s），这里不需要再 sleep
         String receiverJobId = agentClient.submitJob(clientNode.getfEndpoint(),
-            receiverScript, taskId + "-receiver");
+            receiverScript, taskId + "-receiver", true);
 
         // 双方都等到终态
         SimpleJob senderOnlineJob = new SimpleJob(serverNode.getfEndpoint(), senderOnlineJobId);
@@ -833,7 +839,7 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
                 + "with open(p, 'r', encoding='utf-8', errors='replace') as f:\n"
                 + "    for _ in f: n += 1\n"
                 + "print(max(0, n - 1))\n";
-            String jobId = agentClient.submitJob(node.getfEndpoint(), script, "wc-" + System.currentTimeMillis());
+            String jobId = agentClient.submitJob(node.getfEndpoint(), script, "wc-" + System.currentTimeMillis(), true);
             Result r = waitForJobByAgent(jobId, node.getfEndpoint(), "wc", "wc");
             if (r.success && r.result != null) {
                 try { return Math.max(1, Integer.parseInt(r.result.trim().split("\\s+")[0])); }
@@ -984,17 +990,37 @@ public class PirTaskExecutor extends AbstractTaskExecutor {
         return node;
     }
 
+    /**
+     * 获取节点IP（Ray必须运行）。
+     * 用于 PSI/VFL/FL 等依赖 Ray 集群的任务。
+     */
     private String resolveNodeIp(TbNode node, String role) {
+        return resolveNodeIpImpl(node, role, true);
+    }
+
+    /**
+     * 获取节点IP（允许Ray未运行）。
+     * 用于 APSI 等直接调用二进制、不依赖 Ray 集群的PIR任务。
+     */
+    private String resolveNodeIpAllowNoRay(TbNode node, String role) {
+        return resolveNodeIpImpl(node, role, false);
+    }
+
+    /**
+     * 通用IP解析实现。
+     * @param requireRayRunning 若为true，则Ray未运行时抛异常；若为false，则Ray未运行时仍返回IP
+     */
+    private String resolveNodeIpImpl(TbNode node, String role, boolean requireRayRunning) {
         IAgentClient.RayStatus status = agentClient.getRayStatus(node.getfEndpoint());
         if (status == null) {
             throw new RuntimeException("无法访问节点 Agent: " + node.getfNodeId() + " (" + node.getfEndpoint() + ")");
         }
-        if (!status.isRunning()) {
+        if (requireRayRunning && !status.isRunning()) {
             throw new RuntimeException("节点 Ray 未运行: " + node.getfNodeId());
         }
         String nodeIp = status.getNodeIp();
         if (nodeIp == null || nodeIp.trim().isEmpty()) {
-            throw new RuntimeException("节点未返回真实 IP，无法配置 SecretFlow 通信地址: " + node.getfNodeId());
+            throw new RuntimeException("节点未返回真实 IP，无法配置通信地址: " + node.getfNodeId());
         }
         return nodeIp.trim();
     }

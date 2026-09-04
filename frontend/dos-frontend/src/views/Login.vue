@@ -87,7 +87,7 @@ const handleLogin = async () => {
       }))
 
       message.success('登录成功')
-      router.push('/workorder')
+      router.push('/privacy')
     } else {
       message.error(res.data.msg || '登录失败')
     }

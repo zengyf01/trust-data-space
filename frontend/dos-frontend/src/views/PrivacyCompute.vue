@@ -101,12 +101,6 @@
                     </div>
                   </div>
                   <div v-if="currentTask.type === 5" class="field-cell">
-                    <div class="field-label">样本 ID 列</div>
-                    <div class="field-value">
-                      <code class="code-pill">{{ taskParams.idColumn || '-' }}</code>
-                    </div>
-                  </div>
-                  <div v-if="currentTask.type === 5" class="field-cell">
                     <div class="field-label">标签列</div>
                     <div class="field-value">
                       <code class="code-pill">{{ taskParams.labelColumn || '-' }}</code>
@@ -116,14 +110,6 @@
                     <div class="field-label">模型类型</div>
                     <div class="field-value">
                       <span class="value-text">{{ taskParams.modelType ? formatFlModel(taskParams.modelType) : '-' }}</span>
-                    </div>
-                  </div>
-                  <div v-if="currentTask.type === 5" class="field-cell">
-                    <div class="field-label">标签拥有方</div>
-                    <div class="field-value">
-                      <a-tag v-if="taskParams.labelOwner === 'alice'" color="blue" class="value-tag">参与方 1</a-tag>
-                      <a-tag v-else-if="taskParams.labelOwner === 'bob'" color="purple" class="value-tag">参与方 2</a-tag>
-                      <span v-else class="value-text">-</span>
                     </div>
                   </div>
                   <div v-if="currentTask.type === 3" class="field-cell field-cell-wide">
@@ -233,10 +219,11 @@
                       </div>
                     </div>
                   </template>
+                  <!-- HFL 计算配置（从执行结果读取，参数中未存储） -->
                   <template v-if="currentTask.type === 3">
                     <div class="field-cell">
                       <div class="field-label">训练轮次</div>
-                      <div class="field-value"><span class="value-num">{{ taskParams.epochs ?? '-' }}</span></div>
+                      <div class="field-value"><span class="value-num">{{ computedResultMap?.party_alice?.epochs ?? '-' }}</span></div>
                     </div>
                     <div class="field-cell">
                       <div class="field-label">批量大小</div>
@@ -249,7 +236,38 @@
                     <div class="field-cell">
                       <div class="field-label">交付模式</div>
                       <div class="field-value">
-                        <span class="value-text">{{ taskParams.deliveryMode === 'AGGREGATOR_ONLY' ? '聚合方保存模型' : taskParams.deliveryMode === 'ALL_PARTIES' ? '各方保存本地模型' : (taskParams.deliveryMode || '-') }}</span>
+                        <span class="value-text">{{ computedResultMap?.deliveryMode === 'AGGREGATOR_ONLY' ? '聚合方保存模型' : computedResultMap?.deliveryMode === 'ALL_PARTIES' ? '各方保存本地模型' : (taskParams.deliveryMode || '-') }}</span>
+                      </div>
+                    </div>
+                  </template>
+                  <!-- VFL 计算配置 -->
+                  <template v-if="currentTask.type === 5">
+                    <div class="field-cell">
+                      <div class="field-label">标签拥有方</div>
+                      <div class="field-value">
+                        <a-tag v-if="taskParams.labelOwner === 'alice'" color="blue" class="value-tag">参与方 1 (Alice)</a-tag>
+                        <a-tag v-else-if="taskParams.labelOwner === 'bob'" color="purple" class="value-tag">参与方 2 (Bob)</a-tag>
+                        <span v-else class="value-text">-</span>
+                      </div>
+                    </div>
+                    <div class="field-cell">
+                      <div class="field-label">样本 ID 列</div>
+                      <div class="field-value">
+                        <code class="code-pill">{{ taskParams.idColumn || '-' }}</code>
+                      </div>
+                    </div>
+                    <div class="field-cell field-cell-wide">
+                      <div class="field-label">Alice 特征列</div>
+                      <div class="field-value">
+                        <a-tag v-for="col in splitFeatures(taskParams.partyAFeatureColumns)" :key="col" color="blue" class="value-tag">{{ col }}</a-tag>
+                        <span v-if="!taskParams.partyAFeatureColumns" class="value-text">-</span>
+                      </div>
+                    </div>
+                    <div class="field-cell field-cell-wide">
+                      <div class="field-label">Bob 特征列</div>
+                      <div class="field-value">
+                        <a-tag v-for="col in splitFeatures(taskParams.partyBFeatureColumns)" :key="col" color="purple" class="value-tag">{{ col }}</a-tag>
+                        <span v-if="!taskParams.partyBFeatureColumns" class="value-text">-</span>
                       </div>
                     </div>
                   </template>
@@ -400,12 +418,11 @@
             <a-tag :color="getTaskStatusColor(currentTask.status)">
               {{ getTaskStatusText(currentTask.status) }}
             </a-tag>
-            <span class="logs-summary-text">
+            <span v-if="isRunning" class="logs-summary-text">
+              <a-spin size="small" /> 任务执行中…
+            </span>
+            <span v-else-if="isDone" class="logs-summary-text">
               共 {{ executionStages.length }} 个阶段，已完成 {{ completedStageCount }} 个
-              <template v-if="currentTask.status === 3">
-                <a-spin size="small" style="margin-left: 6px" />
-                <span style="margin-left: 4px; color: #1677ff">执行中…</span>
-              </template>
             </span>
           </div>
 
@@ -461,7 +478,76 @@
             </a-collapse-panel>
           </a-collapse>
         </a-tab-pane>
+
       </a-tabs>
+    </a-modal>
+
+    <!-- 查看结果弹窗：只显示执行结果内容 -->
+    <a-modal
+      v-model:open="resultVisible"
+      :footer="null"
+      width="700px"
+      :destroy-on-close="true"
+      class="result-view-modal"
+    >
+      <template #title>
+        <span class="detail-title-name">执行结果</span>
+      </template>
+      <template v-if="parsedResult">
+        <!-- PIR 结果 -->
+        <template v-if="parsedResult.protocol && /PIR|APSI/i.test(parsedResult.protocol)">
+          <div class="result-only-section">
+            <pre class="result-only-content" v-if="parsedResult.output_content">{{ parsedResult.output_content }}</pre>
+            <a-empty v-else description="暂无结果内容" />
+          </div>
+          <div class="result-only-actions" v-if="parsedResult.output_content">
+            <a-button type="primary" @click="handleDownloadPirResult('client')">
+              <template #icon><DownloadOutlined /></template>
+              下载 CSV
+            </a-button>
+          </div>
+        </template>
+
+        <!-- PSI 求交结果 -->
+        <template v-else-if="isPsiResult">
+          <div class="result-only-section">
+            <div class="result-only-count">
+              <span class="count-label">交集数量</span>
+              <a-tag color="success" class="count-value">{{ parsedResult.intersection_count }}</a-tag>
+            </div>
+          </div>
+          <div class="result-only-actions">
+            <a-button type="primary" @click="handleDownloadResult('alice')">下载 Alice 端</a-button>
+            <a-button @click="handleDownloadResult('bob')">下载 Bob 端</a-button>
+          </div>
+        </template>
+
+        <!-- FL / VFL 模型结果 -->
+        <template v-else-if="isFlResult">
+          <div class="result-only-section">
+            <div class="result-only-count" v-if="parsedResult.party_alice">
+              <span class="count-label">Alice 训练准确率</span>
+              <a-tag color="blue">{{ parsedResult.party_alice?.trainAccuracy ?? '-' }}</a-tag>
+            </div>
+            <div class="result-only-count" v-if="parsedResult.party_bob">
+              <span class="count-label">Bob 训练准确率</span>
+              <a-tag color="blue">{{ parsedResult.party_bob?.trainAccuracy ?? '-' }}</a-tag>
+            </div>
+          </div>
+          <div class="result-only-actions">
+            <a-button type="primary" @click="handleDownloadModel('alice')">下载 Alice 模型</a-button>
+            <a-button @click="handleDownloadModel('bob')">下载 Bob 模型</a-button>
+          </div>
+        </template>
+
+        <!-- 其它未知结构 -->
+        <template v-else>
+          <div class="result-only-section">
+            <pre class="result-only-content">{{ JSON.stringify(parsedResult, null, 2) }}</pre>
+          </div>
+        </template>
+      </template>
+      <a-empty v-else description="暂无执行结果" />
     </a-modal>
   </div>
 </template>
@@ -487,6 +573,7 @@ const currentTask = ref(null)
 const currentTaskResult = ref('')
 const executingTaskId = ref(null)
 const detailActiveTab = ref('basic')
+const resultVisible = ref(false)
 const taskParams = ref({})
 const taskCode = ref('')
 const taskLogs = ref('')
@@ -759,10 +846,15 @@ const runningState = computed(() => {
 })
 
 const computedResultMap = computed(() => {
-  if (!currentTask.value?.result) return null
+  if (!currentTaskResult.value) return null
   try {
-    const data = typeof currentTask.value.result === 'string'
-      ? JSON.parse(currentTask.value.result) : currentTask.value.result
+    let data = currentTaskResult.value
+    if (typeof data === 'string') {
+      data = JSON.parse(data)
+    }
+    if (data.result) {
+      return typeof data.result === 'string' ? JSON.parse(data.result) : data.result
+    }
     return data
   } catch {
     return null
@@ -867,7 +959,12 @@ const executionStages = computed(() => {
   }))
 
   // 阶段3：节点就绪
-  const nodeList = (task.participants || '').split(',').filter(s => s.trim())
+  let nodeList = (task.participants || '').split(',').filter(s => s.trim())
+  // PIR 任务的节点信息在 params 里
+  if (nodeList.length === 0 && task.type === 8) {
+    if (params.serverNodeId) nodeList.push(params.serverNodeId)
+    if (params.clientNodeId) nodeList.push(params.clientNodeId)
+  }
   stages.push(stage('nodes', '节点就绪', '3', status >= 3, {
     started: status >= 2,
     details: [
@@ -876,7 +973,71 @@ const executionStages = computed(() => {
     ]
   }))
 
-  // 阶段4：Ray 集群创建
+  // PIR 任务使用 apsi 阶段映射
+  if (task.type === 8) {
+    const apsiEntries = stageLogByStage.value['apsi'] || []
+    const apsiDone = isDone || isFailed
+
+    // 阶段4：预处理
+    stages.push(stage('cluster', '数据预处理', '4', apsiDone, {
+      started: status >= 3,
+      failed: isFailed,
+      logEntries: apsiEntries.filter(e => e.msg?.includes('Step1') || e.msg?.includes('预处理')).map(e => ({
+        ts: e.ts ? String(e.ts).substring(11, 19) : '',
+        level: e.level || 'info',
+        msg: e.msg || ''
+      }))
+    }))
+
+    // 阶段5：Sender Setup
+    stages.push(stage('code', '服务端构建', '5', apsiDone, {
+      started: status >= 3,
+      failed: isFailed,
+      logEntries: apsiEntries.filter(e => e.msg?.includes('Step2') || e.msg?.includes('sender_setup')).map(e => ({
+        ts: e.ts ? String(e.ts).substring(11, 19) : '',
+        level: e.level || 'info',
+        msg: e.msg || ''
+      }))
+    }))
+
+    // 阶段6：查询提交
+    stages.push(stage('submit', '查询提交', '6', apsiDone, {
+      started: status >= 3,
+      failed: isFailed,
+      tag: 'sender_online',
+      tagColor: 'blue',
+      logEntries: apsiEntries.filter(e => e.msg?.includes('Step3') || e.msg?.includes('sender_online') || e.msg?.includes('receiver')).map(e => ({
+        ts: e.ts ? String(e.ts).substring(11, 19) : '',
+        level: e.level || 'info',
+        msg: e.msg || ''
+      }))
+    }))
+
+    // 阶段7：结果读取
+    stages.push(stage('execute', '结果读取', '7', isDone, {
+      started: status >= 3,
+      failed: isFailed,
+      tag: 'PIR',
+      tagColor: 'green',
+      logEntries: apsiEntries.filter(e => e.msg?.includes('Step4') || e.msg?.includes('读取') || e.msg?.includes('output')).map(e => ({
+        ts: e.ts ? String(e.ts).substring(11, 19) : '',
+        level: e.level || 'info',
+        msg: e.msg || ''
+      }))
+    }))
+
+    // 阶段8：结果下载（PIR 结果直接展示）
+    stages.push(stage('download', '结果下载', '8', isDone, {
+      started: status >= 3,
+      details: result?.output_content ? [
+        { label: '输出文件', value: result.output_file || '-', code: true }
+      ] : []
+    }))
+
+    return stages
+  }
+
+  // 阶段4：Ray 集群创建（非 PIR 任务）
   const clusterId = rs?.clusterId
   stages.push(stage('cluster', 'Ray 集群创建', '4', isDone || isFailed, {
     started: status >= 3,
@@ -888,14 +1049,22 @@ const executionStages = computed(() => {
     ] : (isRunning ? [{ label: '状态', value: '正在创建 Ray 集群…' }] : [])
   }))
 
-  // 阶段5：任务提交
-  const aliceJob = rs?.alice?.jobId
-  const bobJob = rs?.bob?.jobId
+  // 阶段5：脚本生成（FL/VFL 有此阶段日志，PSI 无此阶段）
+  const codeStageEntries = renderStageLogEntries('code')
+  const hasCodeLogs = codeStageEntries && codeStageEntries.length > 0
+  stages.push(stage('code', '脚本生成', '5', isDone || isFailed || hasCodeLogs, {
+    started: status >= 3,
+    details: hasCodeLogs ? [] : (isRunning ? [{ label: '状态', value: '正在生成脚本…' }] : [])
+  }))
+
+  // 阶段6：任务提交（jobId 从 result.jobs 获取，兼容 PSI/FL/VFL）
+  const aliceJob = rs?.alice?.jobId || result?.jobs?.alice?.job_id
+  const bobJob = rs?.bob?.jobId || result?.jobs?.bob?.job_id
   const jobDetails = []
   if (aliceJob) jobDetails.push({ label: 'Alice Job', value: aliceJob, code: true })
   if (bobJob) jobDetails.push({ label: 'Bob Job', value: bobJob, code: true })
   if (!jobDetails.length && isRunning) jobDetails.push({ label: '状态', value: '正在向参与节点提交作业…' })
-  stages.push(stage('submit', '任务提交', '5', isDone || isFailed, {
+  stages.push(stage('submit', '任务提交', '6', isDone || isFailed, {
     started: status >= 3,
     failed: isFailed,
     tag: (aliceJob || bobJob) ? 'jobs' : undefined,
@@ -903,7 +1072,7 @@ const executionStages = computed(() => {
     details: jobDetails
   }))
 
-  // 阶段6：执行完成
+  // 阶段7：执行完成
   let execDetail = []
   let execTag = undefined
   let execTagColor = undefined
@@ -938,7 +1107,7 @@ const executionStages = computed(() => {
     details: execDetail
   }))
 
-  // 阶段7：结果下载
+  // 阶段8：结果下载
   let downloadDetail = []
   if (isDone) {
     if (result?.output_path) {
@@ -959,7 +1128,7 @@ const executionStages = computed(() => {
   } else if (isRunning) {
     downloadDetail.push({ label: '状态', value: '等待执行完成后下载' })
   }
-  stages.push(stage('download', '结果下载', '7', isDone, {
+  stages.push(stage('download', '结果下载', '8', isDone, {
     started: status >= 3,
     failed: isFailed,
     details: downloadDetail
@@ -1153,18 +1322,29 @@ const handleGetTaskResult = async (record) => {
     // 先获取任务详情，确保 currentTask 是最新数据
     const detailResp = await axios.get(`/api/dos/privacy/task/${record.taskId}/detail`)
     if (detailResp.data.code === 200 && detailResp.data.data) {
-      currentTask.value = detailResp.data.data
+      const detail = detailResp.data.data
+      currentTask.value = detail
       // 解析 parameters
-      if (detailResp.data.data.parameters) {
+      if (detail.parameters) {
         try {
-          taskParams.value = typeof detailResp.data.data.parameters === 'string'
-            ? JSON.parse(detailResp.data.data.parameters)
-            : detailResp.data.data.parameters
+          taskParams.value = typeof detail.parameters === 'string'
+            ? JSON.parse(detail.parameters)
+            : detail.parameters
         } catch {}
       }
       // 解析 code
-      if (detailResp.data.data.code) {
-        taskCode.value = detailResp.data.data.code
+      if (detail.code) {
+        taskCode.value = detail.code
+      }
+      // 解析 stageLogs（用于执行日志时间线）
+      if (detail.stageLogs) {
+        try {
+          currentTask.value = { ...currentTask.value, stageLogs: typeof detail.stageLogs === 'string' ? JSON.parse(detail.stageLogs) : detail.stageLogs }
+        } catch {}
+      }
+      // 解析 executionLog（用于原始日志）
+      if (detail.executionLog) {
+        taskLogs.value = detail.executionLog
       }
     }
 
@@ -1172,8 +1352,7 @@ const handleGetTaskResult = async (record) => {
     const response = await axios.get(`/api/dos/privacy/task/${record.taskId}/result`)
     currentTaskResult.value = response.data.data
 
-    detailActiveTab.value = 'result'
-    taskDetailVisible.value = true
+    resultVisible.value = true
   } catch (error) {
     message.error('获取结果失败: ' + (error.message || '未知错误'))
   }
@@ -1192,6 +1371,29 @@ const handleDownloadResult = async (party) => {
     const link = document.createElement('a')
     link.href = url
     link.download = `psi_result_${currentTask.value.taskId}_${party}.csv`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    window.URL.revokeObjectURL(url)
+    message.success('下载成功')
+  } catch (error) {
+    message.error('下载失败: ' + (error.message || '未知错误'))
+  }
+}
+
+// 下载PIR结果文件（client 端 receiver 输出 CSV）
+const handleDownloadPirResult = async (party = 'client') => {
+  if (!currentTask.value) return
+  try {
+    const response = await axios.get(`/api/dos/privacy/pir/${currentTask.value.taskId}/result`, {
+      params: { party },
+      responseType: 'blob'
+    })
+    const blob = new Blob([response.data], { type: 'text/csv' })
+    const url = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `pir_result_${currentTask.value.taskId}_${party}.csv`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -1241,22 +1443,29 @@ watch(detailActiveTab, async (newTab) => {
     } finally {
       loadingCode.value = false
     }
-  } else if (newTab === 'logs' && !taskLogs.value && [4, 5].includes(currentTask.value.status)) {
-    // 加载执行日志
-    loadingLogs.value = true
-    try {
-      // 调用 detail 接口获取 executionLog 字段
-      const resp = await axios.get(`/api/dos/privacy/task/${currentTask.value.taskId}/detail`)
-      if (resp.data.data) {
-        const detail = resp.data.data
-        // 优先使用 executionLog 字段，其次使用 result 字段
-        taskLogs.value = detail.executionLog || detail.result || ''
+  } else if (newTab === 'logs' && [4, 5].includes(currentTask.value.status)) {
+    // 加载执行日志（stageLogs 用于时间线，executionLog 用于原始日志）
+    if (!taskLogs.value) {
+      loadingLogs.value = true
+      try {
+        const resp = await axios.get(`/api/dos/privacy/task/${currentTask.value.taskId}/detail`)
+        if (resp.data.data) {
+          const detail = resp.data.data
+          taskLogs.value = detail.executionLog || ''
+          // 解析 stageLogs 到 currentTask（供时间线使用）
+          if (detail.stageLogs) {
+            try {
+              const parsed = typeof detail.stageLogs === 'string' ? JSON.parse(detail.stageLogs) : detail.stageLogs
+              currentTask.value = { ...currentTask.value, stageLogs: parsed }
+            } catch {}
+          }
+        }
+      } catch (error) {
+        console.error('加载日志失败:', error)
+        taskLogs.value = ''
+      } finally {
+        loadingLogs.value = false
       }
-    } catch (error) {
-      console.error('加载日志失败:', error)
-      taskLogs.value = ''
-    } finally {
-      loadingLogs.value = false
     }
   }
 })
@@ -1876,6 +2085,78 @@ onMounted(() => {
   font-family: ui-monospace, 'SF Mono', Consolas, monospace;
 }
 
+/* ===== 执行结果页签 ===== */
+.result-section {
+  margin-bottom: 16px;
+  background: #fafbfc;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 14px 16px;
+}
+.result-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.result-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f1f1f;
+}
+.result-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 16px;
+}
+.result-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+.meta-key {
+  color: #8c8c8c;
+  font-size: 11px;
+}
+.meta-val {
+  color: #1f1f1f;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+  font-size: 12px;
+  background: #f0f1f3;
+  padding: 2px 6px;
+  border-radius: 3px;
+  word-break: break-all;
+}
+.meta-val-tag {
+  font-weight: 600 !important;
+  font-size: 14px !important;
+}
+.result-content-pre {
+  margin: 0;
+  padding: 12px;
+  max-height: 320px;
+  overflow-y: auto;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border-radius: 4px;
+  white-space: pre;
+  word-break: break-all;
+  font-size: 12px;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+}
+.result-message-pre {
+  margin: 0;
+  padding: 8px 12px;
+  background: #fffbe6;
+  border: 1px solid #ffe58f;
+  border-radius: 4px;
+  color: #874d00;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
 /* ===== 阶段日志条目 ===== */
 .stage-logs {
   margin-top: 8px;
@@ -1929,5 +2210,63 @@ onMounted(() => {
 .stage-log-msg {
   color: #262626;
   word-break: break-all;
+}
+
+/* ===== 执行日志简洁标签样式 ===== */
+.logs-summary-bar-simple {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin-bottom: 16px;
+}
+.exec-log-badge {
+  font-size: 13px;
+  font-weight: 500;
+  padding: 2px 10px;
+}
+.exec-log-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #8c8c8c;
+  margin-left: 8px;
+}
+
+/* ===== 查看结果弹窗 ===== */
+.result-only-section {
+  margin-bottom: 16px;
+}
+.result-only-content {
+  margin: 0;
+  padding: 12px;
+  max-height: 400px;
+  overflow-y: auto;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border-radius: 4px;
+  white-space: pre;
+  word-break: break-all;
+  font-size: 12px;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+}
+.result-only-actions {
+  margin-top: 12px;
+  display: flex;
+  gap: 8px;
+}
+.result-only-count {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.count-label {
+  color: #8c8c8c;
+}
+.count-value {
+  font-size: 14px;
+  font-weight: 600;
 }
 </style>

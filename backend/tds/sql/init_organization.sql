@@ -109,10 +109,9 @@ INSERT INTO tb_role (f_id, f_role_code, f_role_name, f_role_type, f_org_id, f_ro
 ('3', 'DEPT_ADMIN', '部门管理员', 'BUSINESS', NULL, '部门管理员，管理本部门用户', 1, NOW(), NOW()),
 ('4', 'NORMAL_USER', '普通用户', 'BUSINESS', NULL, '普通用户，基本操作权限', 1, NOW(), NOW());
 
--- 初始化超级管理员用户
-INSERT INTO tb_user (f_id, f_username, f_password, f_real_name, f_user_type, f_status, f_create_time, f_update_time) VALUES
-('1', 'admin', 'admin', '系统管理员', 'SUPER_ADMIN', 1, NOW(), NOW());
+-- 初始化超级管理员用户交给 init_user_center.sql 统一管理（f_id=USER_ADMIN_TDS, password=SM3(admin123), tenant_id=TENANT_TDS）
+-- 这里不再重复创建，否则 init_user_center.sql 的 INSERT IGNORE 会被该语句先占位（f_id=1）后跳过
 
--- 关联超级管理员角色
+-- 关联超级管理员角色（指向 init_user_center.sql 创建的 admin）
 INSERT INTO tb_user_role (f_id, f_user_id, f_role_id, f_create_time) VALUES
-('1', '1', '1', NOW());
+('1', 'USER_ADMIN_TDS', '1', NOW());

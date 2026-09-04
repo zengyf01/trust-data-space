@@ -70,6 +70,26 @@ public class PirRunner {
     }
 
     /**
+     * 提交作业到 Agent 后返回的句柄；用于 2PC 场景下分别提交 sender / receiver 后统一等待。
+     */
+    public static class SubmittedJob {
+        private final String agentEndpoint;
+        private final String jobId;
+        private final String script;
+        private final String configFile;
+        public SubmittedJob(String agentEndpoint, String jobId, String script, String configFile) {
+            this.agentEndpoint = agentEndpoint;
+            this.jobId = jobId;
+            this.script = script;
+            this.configFile = configFile;
+        }
+        public String getAgentEndpoint() { return agentEndpoint; }
+        public String getJobId() { return jobId; }
+        public String getScript() { return script; }
+        public String getConfigFile() { return configFile; }
+    }
+
+    /**
      * 执行结果
      */
     public static class Result {
@@ -190,13 +210,34 @@ public class PirRunner {
 
         try {
             String script = buildRunnerScript(configFile, jsonConfig, command, jobId, runMode);
-            String submittedJobId = agentClient.submitJob(agentEndpoint, script, jobId);
+            String submittedJobId = agentClient.submitJob(agentEndpoint, script, jobId, true);
             Result result = waitForCompletion(agentEndpoint, submittedJobId, jobId);
             return result;
         } catch (Exception e) {
             log.error("[PIR] 执行失败 jobId={}: {}", jobId, e.getMessage());
             return Result.error("PIR 执行异常: " + e.getMessage());
         }
+    }
+
+    /**
+     * 构造 PIR JSON 配置（与 {@link #run} 共用逻辑）。
+     * <p>暴露出来供 PirTaskExecutor 在 2PC 流程中：分别提交 sender / receiver 时复用同一份配置构造逻辑。</p>
+     */
+    public String renderJsonConfig(String jobId, java.util.Map<String, Object> params,
+                                   RunMode runMode, PirProtocol pirProtocol) {
+        return buildJsonConfig(jobId, params, runMode, pirProtocol);
+    }
+
+    /**
+     * 构造 PIR 执行的 Python 启动脚本（与 {@link #run} 共用逻辑）。
+     * <p>脚本会先把 JSON 配置写到 configFile，再调用 psi-main。PirTaskExecutor 可直接把它喂给 agentClient.submitJob。</p>
+     */
+    public String buildScript(String jobId, java.util.Map<String, Object> params,
+                              RunMode runMode, PirProtocol pirProtocol) {
+        String configFile = "/tmp/pir_config_" + jobId.replaceAll("[^A-Za-z0-9_-]", "_") + ".json";
+        String jsonConfig = buildJsonConfig(jobId, params, runMode, pirProtocol);
+        String command = String.format("%s --config %s", BINARY_PATH, configFile);
+        return buildRunnerScript(configFile, jsonConfig, command, jobId, runMode);
     }
 
     /**

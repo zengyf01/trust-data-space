@@ -1,27 +1,46 @@
 <template>
-  <div>
-    <a-card title="数据空间列表" style="margin-bottom: 16px">
-      <a-form layout="inline">
+  <div class="page-wrapper">
+    <!-- 页面标题区 -->
+    <div class="page-header">
+      <div class="header-left">
+        <h2>数据空间管理</h2>
+        <p>管理可信数据空间，实现安全可控的数据流通</p>
+      </div>
+      <a-button type="primary" @click="handleCreate" class="create-btn">
+        <template #icon><PlusOutlined /></template>
+        新建空间
+      </a-button>
+    </div>
+
+    <!-- 搜索区域 -->
+    <div class="search-card">
+      <a-form layout="inline" class="search-form">
         <a-form-item label="空间名称">
-          <a-input v-model:value="searchForm.spaceName" placeholder="请输入空间名称" />
+          <a-input v-model:value="searchForm.spaceName" placeholder="请输入空间名称" allow-clear />
         </a-form-item>
         <a-form-item label="状态">
-          <a-select v-model:value="searchForm.status" placeholder="请选择状态" allowClear style="width: 120px">
+          <a-select v-model:value="searchForm.status" placeholder="选择状态" allowClear style="width: 130px">
             <a-select-option :value="0">待审核</a-select-option>
             <a-select-option :value="1">正常</a-select-option>
             <a-select-option :value="2">冻结</a-select-option>
             <a-select-option :value="3">已注销</a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item>
-          <a-button type="primary" @click="handleSearch">查询</a-button>
-          <a-button style="margin-left: 8px" @click="handleReset">重置</a-button>
-          <a-button type="primary" style="margin-left: 8px" @click="handleCreate">新建</a-button>
+        <a-form-item class="action-buttons">
+          <a-button type="primary" @click="handleSearch">
+            <template #icon><SearchOutlined /></template>
+            查询
+          </a-button>
+          <a-button @click="handleReset">
+            <template #icon><ReloadOutlined /></template>
+            重置
+          </a-button>
         </a-form-item>
       </a-form>
-    </a-card>
+    </div>
 
-    <a-card>
+    <!-- 表格区域 -->
+    <div class="table-card">
       <a-table
         :columns="columns"
         :data-source="dataSpaceList"
@@ -29,78 +48,94 @@
         :pagination="pagination"
         @change="handleTableChange"
         row-key="fId"
+        size="middle"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'status'">
-            <a-tag :color="getStatusColor(record.status)">
-              {{ getStatusText(record.status) }}
-            </a-tag>
+          <template v-if="column.key === 'fSpaceName'">
+            <div class="space-name-cell">
+              <span class="space-name">{{ record.fSpaceName }}</span>
+              <span v-if="record.fSpaceType === 'PUBLIC'" class="public-badge">公开</span>
+            </div>
+          </template>
+          <template v-else-if="column.key === 'fStatus'">
+            <span class="status-tag" :class="'status-' + record.fStatus">
+              <span class="status-dot"></span>
+              {{ getStatusText(record.fStatus) }}
+            </span>
           </template>
           <template v-else-if="column.key === 'action'">
-            <a-space>
-              <a-button type="link" size="small" @click="handleView(record)">查看</a-button>
-              <a-button type="link" size="small" @click="handleEdit(record)">编辑</a-button>
-              <a-button
-                v-if="record.fStatus === 0"
-                type="link"
-                size="small"
-                @click="handleApprove(record)"
-              >
-                审核
-              </a-button>
-              <a-button
-                v-if="record.fStatus === 1"
-                type="link"
-                size="small"
-                danger
-                @click="handleFreeze(record)"
-              >
-                冻结
-              </a-button>
-              <a-button
-                v-if="record.fStatus === 2"
-                type="link"
-                size="small"
-                @click="handleThaw(record)"
-              >
-                解冻
-              </a-button>
-              <a-button type="link" size="small" danger @click="handleDelete(record)">删除</a-button>
-              <a-button type="link" size="small" @click="handleMemberManage(record)">成员</a-button>
-              <a-button
-                v-if="record.fStatus === 1"
-                type="link"
-                size="small"
-                @click="handleJoinApply(record)"
-              >
-                申请加入
-              </a-button>
-            </a-space>
+            <div class="action-group">
+              <a-dropdown :trigger="['click']">
+                <a-button type="link" size="small">
+                  操作 <DownOutlined />
+                </a-button>
+                <template #overlay>
+                  <a-menu>
+                    <a-menu-item key="view" @click="handleView(record)">
+                      <EyeOutlined /> 查看详情
+                    </a-menu-item>
+                    <a-menu-item key="edit" @click="handleEdit(record)">
+                      <EditOutlined /> 编辑信息
+                    </a-menu-item>
+                    <a-menu-item key="member" @click="handleMemberManage(record)">
+                      <TeamOutlined /> 成员管理
+                    </a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item v-if="record.fStatus === 0" key="approve" @click="handleApprove(record)">
+                      <CheckCircleOutlined /> 审核通过
+                    </a-menu-item>
+                    <a-menu-item v-if="record.fStatus === 1" key="freeze" @click="handleFreeze(record)" style="color: #faad14">
+                      <StopOutlined /> 冻结空间
+                    </a-menu-item>
+                    <a-menu-item v-if="record.fStatus === 2" key="thaw" @click="handleThaw(record)">
+                      <PlayCircleOutlined /> 解冻空间
+                    </a-menu-item>
+                    <a-menu-item v-if="record.fStatus === 1" key="join" @click="handleJoinApply(record)">
+                      <UserAddOutlined /> 申请加入
+                    </a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item key="delete" danger @click="handleDelete(record)">
+                      <DeleteOutlined /> 删除空间
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
+            </div>
           </template>
         </template>
       </a-table>
-    </a-card>
+    </div>
 
     <!-- 详情弹窗 -->
     <a-modal
       v-model:open="detailVisible"
       title="数据空间详情"
-      width="800px"
+      width="720px"
       :footer="null"
+      class="detail-modal"
     >
-      <a-descriptions :column="2" bordered v-if="currentDataSpace">
-        <a-descriptions-item label="空间编码">{{ currentDataSpace.fSpaceCode }}</a-descriptions-item>
-        <a-descriptions-item label="空间名称">{{ currentDataSpace.fSpaceName }}</a-descriptions-item>
-        <a-descriptions-item label="状态">
-          <a-tag :color="getStatusColor(currentDataSpace.fStatus)">
-            {{ getStatusText(currentDataSpace.fStatus) }}
-          </a-tag>
-        </a-descriptions-item>
-        <a-descriptions-item label="负责人">{{ currentDataSpace.fOwnerName }}</a-descriptions-item>
-        <a-descriptions-item label="机构名称">{{ currentDataSpace.fOrganizationName }}</a-descriptions-item>
-        <a-descriptions-item label="创建时间" :span="2">{{ currentDataSpace.fCreateTime }}</a-descriptions-item>
-        <a-descriptions-item label="描述" :span="2">{{ currentDataSpace.fSpaceDesc }}</a-descriptions-item>
-      </a-descriptions>
+      <div v-if="currentDataSpace" class="detail-content">
+        <div class="detail-header">
+          <div class="detail-icon">
+            <CloudServerOutlined />
+          </div>
+          <div class="detail-title">
+            <h3>{{ currentDataSpace.fSpaceName }}</h3>
+            <span class="status-tag" :class="'status-' + currentDataSpace.fStatus">
+              {{ getStatusText(currentDataSpace.fStatus) }}
+            </span>
+          </div>
+        </div>
+        <a-descriptions :column="2" bordered size="middle" class="detail-desc">
+          <a-descriptions-item label="空间编码">{{ currentDataSpace.fSpaceCode }}</a-descriptions-item>
+          <a-descriptions-item label="负责人">{{ currentDataSpace.fOwnerName || '-' }}</a-descriptions-item>
+          <a-descriptions-item label="所属机构">{{ currentDataSpace.fOrganizationName || '-' }}</a-descriptions-item>
+          <a-descriptions-item label="创建时间">{{ currentDataSpace.fCreateTime || '-' }}</a-descriptions-item>
+          <a-descriptions-item label="空间描述" :span="2">
+            {{ currentDataSpace.fSpaceDesc || '暂无描述' }}
+          </a-descriptions-item>
+        </a-descriptions>
+      </div>
     </a-modal>
 
     <!-- 创建/编辑弹窗 -->
@@ -109,6 +144,7 @@
       :title="isEdit ? '编辑数据空间' : '新建数据空间'"
       @ok="handleFormSubmit"
       :confirmLoading="formLoading"
+      width="560px"
     >
       <a-form :model="formData" :label-col="{ span: 6 }" ref="formRef">
         <a-form-item label="空间名称" name="spaceName" :rules="[{ required: true, message: '请输入空间名称' }]">
@@ -142,6 +178,7 @@
       title="申请加入数据空间"
       @ok="handleJoinSubmit"
       :confirmLoading="joinLoading"
+      width="520px"
     >
       <a-form :model="joinForm" :label-col="{ span: 6 }" ref="joinFormRef">
         <a-form-item label="空间名称">
@@ -166,19 +203,34 @@
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
+import {
+  PlusOutlined,
+  SearchOutlined,
+  ReloadOutlined,
+  DownOutlined,
+  EyeOutlined,
+  EditOutlined,
+  TeamOutlined,
+  CheckCircleOutlined,
+  StopOutlined,
+  PlayCircleOutlined,
+  UserAddOutlined,
+  DeleteOutlined,
+  CloudServerOutlined
+} from '@ant-design/icons-vue'
 import dataspaceApi from '@/api/dataspace'
 import organizationApi from '@/api/organization'
 
 const router = useRouter()
 
 const columns = [
-  { title: '空间编码', dataIndex: 'fSpaceCode', key: 'fSpaceCode', width: 150 },
-  { title: '空间名称', dataIndex: 'fSpaceName', key: 'fSpaceName' },
-  { title: '负责人', dataIndex: 'fOwnerName', key: 'fOwnerName', width: 120 },
-  { title: '机构', dataIndex: 'fOrganizationName', key: 'fOrganizationName', width: 120 },
-  { title: '状态', dataIndex: 'fStatus', key: 'fStatus', width: 100 },
-  { title: '创建时间', dataIndex: 'fCreateTime', key: 'fCreateTime', width: 180 },
-  { title: '操作', key: 'action', width: 280 }
+  { title: '空间编码', dataIndex: 'fSpaceCode', key: 'fSpaceCode', width: 140 },
+  { title: '空间名称', dataIndex: 'fSpaceName', key: 'fSpaceName', ellipsis: true },
+  { title: '负责人', dataIndex: 'fOwnerName', key: 'fOwnerName', width: 100 },
+  { title: '机构', dataIndex: 'fOrganizationName', key: 'fOrganizationName', width: 120, ellipsis: true },
+  { title: '状态', dataIndex: 'fStatus', key: 'fStatus', width: 95, align: 'center' },
+  { title: '创建时间', dataIndex: 'fCreateTime', key: 'fCreateTime', width: 170 },
+  { title: '操作', key: 'action', width: 80, fixed: 'right' }
 ]
 
 const dataSpaceList = ref([])
@@ -191,7 +243,9 @@ const searchForm = reactive({
 const pagination = reactive({
   current: 1,
   pageSize: 20,
-  total: 0
+  total: 0,
+  showSizeChanger: true,
+  showQuickJumper: true
 })
 
 const detailVisible = ref(false)
@@ -225,9 +279,9 @@ const joinForm = reactive({
 const joinFormRef = ref(null)
 
 const statusMap = {
-  0: { text: '待审核', color: 'orange' },
-  1: { text: '正常', color: 'green' },
-  2: { text: '冻结', color: 'red' },
+  0: { text: '待审核', color: 'warning' },
+  1: { text: '正常', color: 'success' },
+  2: { text: '冻结', color: 'error' },
   3: { text: '已注销', color: 'default' }
 }
 
@@ -315,10 +369,7 @@ const handleEdit = (record) => {
     organizationName: record.fOrganizationName,
     spaceType: record.fSpaceType
   })
-  formVisible.value = true
-  // 编辑时：先获取机构列表，然后尝试用机构名称匹配正确的机构ID
   fetchOrganizations().then(() => {
-    // 如果当前organizationId在列表中不存在，尝试用名称匹配
     if (formData.organizationId && !orgList.value.find(o => o.fId === formData.organizationId)) {
       const matchedOrg = orgList.value.find(o => o.fOrgName === formData.organizationName)
       if (matchedOrg) {
@@ -326,6 +377,7 @@ const handleEdit = (record) => {
       }
     }
   })
+  formVisible.value = true
 }
 
 const handleFormSubmit = async () => {
@@ -397,7 +449,7 @@ const handleDelete = async (record) => {
       message.success('删除成功')
       fetchDataSpaces()
     } else {
-      message.error(res.msg || '操作失败')
+      message.error(res.msg || '删除失败')
     }
   } catch (error) {
     message.error('删除失败')
@@ -441,7 +493,7 @@ const handleJoinSubmit = async () => {
       spaceId: joinForm.spaceId,
       organizationId: joinForm.organizationId,
       organizationName: joinForm.organizationName,
-      role: 2,  // 成员角色
+      role: 2,
       applyReason: joinForm.applyReason
     })
     if (res.code === 200) {
@@ -461,3 +513,225 @@ onMounted(() => {
   fetchDataSpaces()
 })
 </script>
+
+<style scoped>
+.page-wrapper {
+  padding: 0;
+}
+
+/* ---- 页面标题区 ---- */
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+}
+
+.header-left h2 {
+  font-size: 20px;
+  font-weight: 600;
+  color: #1a1a1a;
+  margin: 0 0 4px 0;
+}
+
+.header-left p {
+  font-size: 13px;
+  color: #8c8c8c;
+  margin: 0;
+}
+
+.create-btn {
+  border-radius: 8px !important;
+  height: 38px !important;
+  padding: 0 18px !important;
+  font-weight: 500 !important;
+}
+
+/* ---- 搜索区域 ---- */
+.search-card {
+  background: #fff;
+  border-radius: 12px;
+  padding: 20px 24px;
+  margin-bottom: 16px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.search-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.search-form :deep(.ant-form-item) {
+  margin-bottom: 0;
+  margin-right: 0;
+}
+
+.search-form :deep(.ant-form-item-label > label) {
+  font-size: 13px;
+  color: #595959;
+  font-weight: 500;
+}
+
+.search-form :deep(.ant-input),
+.search-form :deep(.ant-select-selector) {
+  border-radius: 8px !important;
+  min-height: 36px;
+}
+
+.action-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.action-buttons :deep(.ant-btn) {
+  border-radius: 8px !important;
+  min-height: 36px;
+}
+
+/* ---- 表格区域 ---- */
+.table-card {
+  background: #fff;
+  border-radius: 12px;
+  padding: 20px 24px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.table-card :deep(.ant-table) {
+  border-radius: 8px;
+}
+
+.table-card :deep(.ant-table-thead > tr > th) {
+  background: #fafafa;
+  font-weight: 600;
+  color: #333;
+  font-size: 13px;
+  padding: 14px 12px;
+}
+
+.table-card :deep(.ant-table-tbody > tr > td) {
+  padding: 12px;
+  font-size: 13px;
+}
+
+.table-card :deep(.ant-table-tbody > tr:hover > td) {
+  background: #fafafa;
+}
+
+/* ---- 空间名称单元格 ---- */
+.space-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.space-name {
+  font-weight: 500;
+  color: #333;
+}
+
+.public-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  background: #e6f7ff;
+  color: #1677ff;
+  border: 1px solid #91caff;
+}
+
+/* ---- 状态标签 ---- */
+.status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 11px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.status-0 {
+  background: #fffbe6;
+  color: #d48806;
+  border: 1px solid #ffe58f;
+}
+.status-0 .status-dot { background: #d48806; }
+
+.status-1 {
+  background: #f6ffed;
+  color: #52c41a;
+  border: 1px solid #b7eb8f;
+}
+.status-1 .status-dot { background: #52c41a; }
+
+.status-2 {
+  background: #fff2f0;
+  color: #ff4d4f;
+  border: 1px solid #ffccc7;
+}
+.status-2 .status-dot { background: #ff4d4f; }
+
+.status-3 {
+  background: #fafafa;
+  color: #8c8c8c;
+  border: 1px solid #d9d9d9;
+}
+.status-3 .status-dot { background: #8c8c8c; }
+
+/* ---- 操作按钮组 ---- */
+.action-group {
+  display: flex;
+  justify-content: center;
+}
+
+.action-group :deep(.ant-btn-link) {
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+/* ---- 详情弹窗 ---- */
+.detail-content {
+  padding: 8px 0;
+}
+
+.detail-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 24px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid #f5f5f5;
+}
+
+.detail-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #1677ff, #0958d9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  color: white;
+  flex-shrink: 0;
+}
+
+.detail-title h3 {
+  font-size: 18px;
+  font-weight: 600;
+  color: #1a1a1a;
+  margin: 0 0 8px 0;
+}
+
+.detail-desc :deep(.ant-descriptions-item-label) {
+  font-weight: 500;
+  color: #666;
+}
+</style>
