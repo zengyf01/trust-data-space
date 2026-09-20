@@ -39,13 +39,17 @@ class State:
     tasks = {}  # task_id -> TaskInfo
 
 class TaskInfo:
-    def __init__(self, job_id, script, task_id, status='PENDING', result=None, error=None):
+    def __init__(self, job_id, script, task_id, status='PENDING', result=None, error=None,
+                 party_code=None, step_type=None, orchestration_id=None):
         self.job_id = job_id
         self.script = script
         self.task_id = task_id
         self.status = status
         self.result = result
         self.error = error
+        self.party_code = party_code
+        self.step_type = step_type
+        self.orchestration_id = orchestration_id
         self.start_time = datetime.now()
         self.process = None
 
@@ -328,6 +332,82 @@ def run_task():
         return jsonify({'code': 500, 'data': None, 'msg': str(e)}), 200
 
 
+@app.route('/agent/privacy/run', methods=['POST'])
+def privacy_run_step():
+    """编排步骤执行端点（Phase 1 占位 + 扩展点）。
+
+    与 /agent/task/run 的差异:
+      - 接收编排上下文(orchestrationId/stepType/partyCode/contractId)
+      - 写入 TaskInfo 元数据用于后续审计/反查
+      - Phase 1 仍由 DOS 侧提供 script（复用 PsiCodeGenerator 等已有生成器）
+      - Phase 2 可在此端点内根据 stepType 自己生成 SecretFlow 脚本（移除对 DOS 的脚本依赖）
+
+    请求体:
+      {
+        "script":     "Python 源代码",
+        "stepId":     "步骤 ID（编排内唯一）",
+        "orchestrationId": "编排工单 ID",
+        "stepType":   "PSI / HFL / VFL / ...",
+        "partyCode":  "alice / bob / ...",
+        "contractId": "关联合约 ID"
+      }
+    """
+    try:
+        data = request.get_json() or {}
+        script = data.get('script')
+        step_id = data.get('stepId')
+        orchestration_id = data.get('orchestrationId')
+        step_type = data.get('stepType', 'PSI')
+        party_code = data.get('partyCode', 'unknown')
+        contract_id = data.get('contractId')
+
+        if not script:
+            logger.error('编排步骤提交失败: script不能为空')
+            return jsonify({'code': 500, 'data': None, 'msg': 'script不能为空'}), 200
+
+        if not is_ray_running():
+            logger.error('编排步骤提交失败: Ray未运行，请先启动Ray集群')
+            return jsonify({'code': 500, 'data': None, 'msg': 'Ray未运行，请先启动Ray集群'}), 200
+
+        # 提交到 Ray 集群执行（复用 execute_script 流程）
+        job_id = f"orch-{uuid.uuid4().hex[:10]}"
+        task_info = TaskInfo(
+            job_id=job_id,
+            script=script,
+            task_id=step_id or job_id,
+            status='SUBMITTED',
+            party_code=party_code,
+            step_type=step_type,
+            orchestration_id=orchestration_id,
+        )
+        state.tasks[job_id] = task_info
+        threading.Thread(
+            target=execute_script,
+            args=(job_id, script, step_id or job_id),
+            daemon=True
+        ).start()
+
+        logger.info(
+            f'编排步骤已提交: jobId={job_id} stepId={step_id} party={party_code} '
+            f'stepType={step_type} orchestrationId={orchestration_id} contractId={contract_id}'
+        )
+        return jsonify({
+            'code': 200,
+            'data': {
+                'jobId': job_id,
+                'status': 'SUBMITTED',
+                'partyCode': party_code,
+                'stepType': step_type,
+                'orchestrationId': orchestration_id,
+            },
+            'msg': 'success'
+        }), 200
+
+    except Exception as e:
+        logger.error(f'编排步骤提交失败: {e}')
+        return jsonify({'code': 500, 'data': None, 'msg': str(e)}), 200
+
+
 @app.route('/agent/task/status/<job_id>', methods=['GET'])
 def get_task_status(job_id):
     """查询任务状态"""
@@ -347,7 +427,11 @@ def get_task_status(job_id):
                 'status': task_info.status,
                 'result': task_info.result,
                 'error': task_info.error,
-                'startTime': task_info.start_time.isoformat() if task_info.start_time else None
+                'startTime': task_info.start_time.isoformat() if task_info.start_time else None,
+                # 编排上下文（仅当通过 /agent/privacy/run 提交时有值）
+                'partyCode': getattr(task_info, 'party_code', None),
+                'stepType': getattr(task_info, 'step_type', None),
+                'orchestrationId': getattr(task_info, 'orchestration_id', None),
             },
             'msg': 'success'
         }), 200
