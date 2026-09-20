@@ -1,0 +1,236 @@
+# ============================================================
+# DOS 交付平台 - 独立部署（仅 DOS 相关服务）
+# 适用于: 已部署 TDS 的客户机房/边缘节点，纯 DOS 独立运行场景
+#
+# 启动命令（在部署目录下）:
+#   docker compose -f docker-compose.yml up -d --build
+# ============================================================
+
+services:
+
+  # ============================================================
+  # DOS 独立数据库
+  # ============================================================
+  dos-mysql:
+    image: mysql:8.0
+    container_name: dos-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      TZ: ${TZ}
+    ports:
+      - "${DOS_MYSQL_PORT:-3307}:3306"
+    volumes:
+      - dos_mysql_data:/var/lib/mysql
+      - ./backend/dos/sql/init_dos.sql:/docker-entrypoint-initdb.d/01-init_dos.sql:ro
+      - ./backend/dos/sql/orchestration_ddl.sql:/docker-entrypoint-initdb.d/02-orchestration_ddl.sql:ro
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+      - --max_connections=500
+      - --innodb-buffer-pool-size=512M
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+      - dos-net
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ============================================================
+  # DOS 独立 Redis
+  # ============================================================
+  dos-redis:
+    image: redis:7-alpine
+    container_name: dos-redis
+    restart: unless-stopped
+    ports:
+      - "${DOS_REDIS_PORT:-6380}:6379"
+    volumes:
+      - dos_redis_data:/data
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - dos-net
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # ============================================================
+  # DOS 交付平台 API (端口 8082)
+  # ============================================================
+  dos-api:
+    build:
+      context: ./backend/dos
+      dockerfile: Dockerfile
+      args:
+        MAVEN_MIRROR: ${MAVEN_MIRROR}
+    image: tds/dos-api:latest
+    container_name: dos-api
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      JAVA_OPTS: "-Xms${JVM_XMS} -Xmx${JVM_XMX} -XX:+UseG1GC -Djava.security.egd=file:/dev/./urandom"
+      SPRING_PROFILES_ACTIVE: prod
+      SPRING_DATASOURCE_URL: jdbc:mysql://dos-mysql:3306/dos?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      SPRING_REDIS_HOST: dos-redis
+      SPRING_REDIS_PORT: 6379
+    ports:
+      - "${DOS_API_PORT:-8082}:8080"
+    depends_on:
+      dos-mysql:
+        condition: service_healthy
+      dos-redis:
+        condition: service_healthy
+    networks:
+      - dos-net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 8080 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          memory: 1.5G
+
+  # ============================================================
+  # DOS 前端 (Nginx)
+  # ============================================================
+  dos-frontend:
+    image: nginx:1.25-alpine
+    container_name: dos-frontend
+    restart: unless-stopped
+    ports:
+      - "${DOS_FRONTEND_PORT:-8084}:80"
+    volumes:
+      - ./frontend/dos-frontend/dist:/usr/share/nginx/html:ro
+      - ./frontend/dos-frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - dos-api
+    networks:
+      - dos-net
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # ============================================================
+  # Ray 计算节点 1 (隐私计算)
+  # ============================================================
+  ray-node-1:
+    build:
+      context: ./backend/ray-node
+      dockerfile: Dockerfile
+    image: tds/ray-node:latest
+    container_name: ray-node-1
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      NODE_ID: ray-node-001
+      NODE_NAME: "Ray节点1"
+      NODE_MODE: "RAY"
+      DOS_API_URL: ${DOS_API_URL:-http://dos-api:8080}
+      HOST_IP: ${HOST_IP}
+      AGENT_EXTERNAL_PORT: ${AGENT_PORT_RAY1:-8091}
+      USE_HOST_GATEWAY: "true"
+    ports:
+      - "${AGENT_PORT_RAY1:-8091}:8081"
+      - "16380:6379"
+      - "18265:8265"
+    volumes:
+      - ray_node_data:/data
+    shm_size: '4gb'
+    networks:
+      - dos-net
+    depends_on:
+      dos-api:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+
+  # ============================================================
+  # Ray 计算节点 2 (隐私计算)
+  # ============================================================
+  ray-node-2:
+    build:
+      context: ./backend/ray-node
+      dockerfile: Dockerfile
+    image: tds/ray-node:latest
+    container_name: ray-node-2
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      NODE_ID: ray-node-002
+      NODE_NAME: "Ray节点2"
+      NODE_MODE: "RAY"
+      DOS_API_URL: ${DOS_API_URL:-http://dos-api:8080}
+      HOST_IP: ${HOST_IP}
+      AGENT_EXTERNAL_PORT: ${AGENT_PORT_RAY2:-8092}
+      USE_HOST_GATEWAY: "true"
+    ports:
+      - "${AGENT_PORT_RAY2:-8092}:8081"
+      - "16381:6379"
+      - "18266:8265"
+    volumes:
+      - ray_node_2_data:/data
+    shm_size: '4gb'
+    networks:
+      - dos-net
+    depends_on:
+      dos-api:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+
+# ============================================================
+# 持久化卷
+# ============================================================
+volumes:
+  dos_mysql_data:
+    name: dos-mysql-data
+  dos_redis_data:
+    name: dos-redis-data
+  ray_node_data:
+    name: ray-node-1-data
+  ray_node_2_data:
+    name: ray-node-2-data
+
+# ============================================================
+# 网络
+# ============================================================
+networks:
+  dos-net:
+    driver: bridge
+    name: dos-net
